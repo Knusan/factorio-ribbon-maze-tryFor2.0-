@@ -117,3 +117,21 @@ function mazeTerraformingArtillerybuiltHandler(event)
     end
 end
 
+local mangroveNames = {["mangrove-avicennia"] = true, ["mangrove-bruguiera"] = true}
+
+function mazeLandfillHandler(event)
+    local surface = game.surfaces[event.surface_index]
+    if not surface then return end
+
+    for _, oldTileAndPosition in pairs(event.tiles) do
+        local pos = oldTileAndPosition.position
+        local area = {{pos.x, pos.y}, {pos.x + 1, pos.y + 1}}
+        local entities = surface.find_entities_filtered{area = area, type = "resource"}
+        for _, entity in pairs(entities) do
+            if entity.valid and mangroveNames[entity.name] then
+                entity.destroy()
+            end
+        end
+    end
+end
+
