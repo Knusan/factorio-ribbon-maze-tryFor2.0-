@@ -458,6 +458,8 @@ function createRibbonMazeConfig()
         mangroveDensity = settingsGlobal["ribbon-maze-mangrove-density"].value,
         mangroveGreenRawRatio = settingsGlobal["ribbon-maze-green-raw-ratio"].value,
 
+        terraformingRadius = settingsGlobal["ribbon-maze-terraforming-radius"].value,
+
         fishPerChunk = 10,
         fishList = fish,
     }
