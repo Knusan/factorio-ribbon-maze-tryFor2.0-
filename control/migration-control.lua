@@ -86,12 +86,31 @@ local function runtimeControlMigrations(oldVersion)
     end
 end
 
+local function removeOrphanedMangroves()
+    local config = ribbonMazeConfig()
+    local mangroveNames = {"mangrove-avicennia", "mangrove-bruguiera"}
+    for _, surface in pairs(game.surfaces) do
+        for _, mangroveName in pairs(mangroveNames) do
+            local entities = surface.find_entities_filtered{name = mangroveName}
+            for _, entity in pairs(entities) do
+                if entity.valid then
+                    local tile = surface.get_tile(entity.position.x, entity.position.y)
+                    if tile.name ~= config.waterTile and tile.name ~= config.mazeWallTile then
+                        entity.destroy()
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- register with script.on_configuration_changed(ribbonMazeConfigurationChanged):
 function ribbonMazeConfigurationChanged(event)
     updateRibbonMazeConfig()
     if event and event.mod_changes and event.mod_changes["RibbonMaze"] then
         runtimeControlMigrations(event.mod_changes["RibbonMaze"].old_version)
     end
+    removeOrphanedMangroves()
 end
 
 

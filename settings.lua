@@ -208,16 +208,13 @@ data:extend{
         order="rb-v-c-m",
     },
     {
-        type = "string-setting",
-        name = "ribbonMazeConfig",
-        setting_type = "startup",
-        default_value = "{}"
+        type = "int-setting",
+        name = "ribbon-maze-terraforming-radius",
+        setting_type = "runtime-global",
+        default_value = 3,
+        minimum_value = 3,
+        maximum_value = 16,
+        order="rb-w-terraforming-radius",
     },
-    -- {
-    --     type = "string-setting",
-    --     name = "modSurfaceInfo",
-    --     setting_type = "runtime-global",
-    --     default_value = "{}"
-    -- }
 }
 

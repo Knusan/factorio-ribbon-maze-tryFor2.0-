@@ -20,19 +20,18 @@
    SOFTWARE.
 --]]
 
--- 001100
--- 011110
--- 111111
--- 111111
--- 011110
--- 001100
 storage = storage
 
-local circleTemplate = {{0, -2}, {0, 3}, {1, -2}, {1, 3}, {-2, 0}, {3, 0}, {-2, 1}, {3, 1}}
-for tileX = -1,2 do
-    for tileY = -1,2 do
-        table.insert(circleTemplate, {tileX, tileY})
+local function buildCircleTemplate(radius)
+    local template = {}
+    for dx = -radius, radius do
+        for dy = -radius, radius do
+            if math.abs(dx) + math.abs(dy) <= radius then
+                table.insert(template, {dx, dy})
+            end
+        end
     end
+    return template
 end
 
 local function terraformingEdge_(config, surface, tileX, tileY)
@@ -69,6 +68,7 @@ function mazeTerraformingResultHandler(event)
         local target = surface.find_entity("maze-terraforming-target", event.entity.position)
         if target then
             local position = target.position
+            local circleTemplate = buildCircleTemplate(config.terraformingRadius or 3)
             local updatedTiles = {}
             for _, templatePos in pairs(circleTemplate) do
                 local tileX = position.x+templatePos[1]
@@ -101,9 +101,17 @@ function mazeTerraformingResultHandler(event)
                 event.entity.destroy()
             end
 
-            -- the target does not collide with water, and must be removed by force:
-            if target.valid then
-                target.destroy()
+            -- destroy all targets in the cleared area so artillery won't aim at already-terraformed tiles:
+            local radius = config.terraformingRadius or 3
+            local clearArea = {{position.x - radius, position.y - radius}, {position.x + radius + 1, position.y + radius + 1}}
+            local targets = surface.find_entities_filtered{name = "maze-terraforming-target", area = clearArea}
+            for _, t in pairs(targets) do
+                if t.valid then
+                    local tile = surface.get_tile(t.position.x, t.position.y)
+                    if tile.name ~= config.mazeWallTile then
+                        t.destroy()
+                    end
+                end
             end
         end
     end
@@ -114,6 +122,24 @@ function mazeTerraformingArtillerybuiltHandler(event)
 
     if entity.name == "maze-terraforming-artillery-turret" or entity.name == "maze-terraforming-artillery-wagon" then
         entity.force = "maze-terraforming-artillery"
+    end
+end
+
+local mangroveNames = {["mangrove-avicennia"] = true, ["mangrove-bruguiera"] = true}
+
+function mazeLandfillHandler(event)
+    local surface = game.surfaces[event.surface_index]
+    if not surface then return end
+
+    for _, oldTileAndPosition in pairs(event.tiles) do
+        local pos = oldTileAndPosition.position
+        local area = {{pos.x, pos.y}, {pos.x + 1, pos.y + 1}}
+        local entities = surface.find_entities_filtered{area = area, type = "resource"}
+        for _, entity in pairs(entities) do
+            if entity.valid and mangroveNames[entity.name] then
+                entity.destroy()
+            end
+        end
     end
 end
 

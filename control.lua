@@ -47,6 +47,8 @@ require "control.terraforming-control"
 script.on_event(defines.events.on_built_entity, mazeTerraformingArtillerybuiltHandler)
 script.on_event(defines.events.on_robot_built_entity, mazeTerraformingArtillerybuiltHandler)
 script.on_event(defines.events.on_trigger_created_entity, mazeTerraformingResultHandler)
+script.on_event(defines.events.on_player_built_tile, mazeLandfillHandler)
+script.on_event(defines.events.on_robot_built_tile, mazeLandfillHandler)
 
 ----------------------
 -- Custom commands  --
