@@ -199,26 +199,37 @@ local function initModSurfaceInfo(config, surface, modSurfaceInfo)
 
     local width
 
-    -- swap X/Y for the purposes of maze position calculation, depending upon which direction is larger
-    if surface.map_gen_settings.height < surface.map_gen_settings.width then
-        width = surface.map_gen_settings.height
-        modSurfaceInfo.mazeInfo.swapXY = true
-    else
-        width = surface.map_gen_settings.width
+    -- Factorio 2.0 fiks: Hvis planeten har 0 i bredde/høyde, betyr det uendelig overflate (Space Age standard)
+    local map_width = surface.map_gen_settings.width or 0
+    local map_height = surface.map_gen_settings.height or 0
+
+    if map_width == 0 or map_height == 0 then
+        -- Tving uendelige planeter som Vulcanus til å bruke standard labyrint-bredde
+        width = config.mazeDefaultWidthChunks * 32
         modSurfaceInfo.mazeInfo.swapXY = false
+    else
+        -- Standard Nauvis-håndtering for endelige kart
+        if map_height < map_width then
+            width = map_height
+            modSurfaceInfo.mazeInfo.swapXY = true
+        else
+            width = map_width
+            modSurfaceInfo.mazeInfo.swapXY = false
+        end
+
+        -- Juster bredden for endelige kart (ignore chunks på sidene)
+        if width <= 0 or width >= 2000000 then
+            width = config.mazeDefaultWidthChunks * 32
+        elseif width > config.mazeMaxWidthChunks * 32 then
+            width = config.mazeMaxWidthChunks * 32
+        else
+            width = width - 64
+        end
     end
 
+    -- NÅ er det trygt å sjekke om bredden er stor nok, siden '0' har blitt rettet opp!
     if width < 160 then
         error('Maze too narrow, please pick a width or height of at least 160')
-    end
-
-    if width <= 0 or width >= 2000000 then
-        width = config.mazeDefaultWidthChunks * 32
-    elseif width > config.mazeMaxWidthChunks * 32 then
-        width = config.mazeMaxWidthChunks * 32
-    else
-        -- ignore a chunk either side on a finite map so that we don't get out-of-map in the maze
-        width = width - 64
     end
 
     local chunks = (width - width % 32) / 32
@@ -805,5 +816,27 @@ function ribbonMazeInitHandler()
     end
 
     storage.modSurfaceInfo = storage.modSurfaceInfo or {}
-    storage.modSurfaceInfo[config.modSurfaces[1]] = {}
+    -- storage.modSurfaceInfo[config.modSurfaces[1]] = {}
+    local surface_name = config.modSurfaces[1] -- Standard fallback (Nauvis)
+    
+    if event and event.surface_index then
+        local surface = game.surfaces[event.surface_index]
+        if surface then
+            surface_name = surface.name
+        end
+    end
+
+    -- Initialiser overflatens data hvis den ikke finnes fra før
+    if not storage.modSurfaceInfo[surface_name] then
+        local surface_index = event and event.surface_index or game.surfaces["nauvis"].index
+
+        -- 2. Hent seed basert på den indeksen
+        local surface_seed = game.surfaces[surface_index].map_gen_settings.seed
+
+        -- 3. Opprett RNG-generatoren med det trygge frøet
+        storage.modSurfaceInfo[surface_name] = {
+            terraformingMangroveRng = Cmwc.withSeed(surface_seed) 
+        }
+        game.print("Ribbon Maze data opprettet for overflate: " .. surface_name)
+    end
 end

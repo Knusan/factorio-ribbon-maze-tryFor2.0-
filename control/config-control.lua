@@ -30,8 +30,8 @@ function updateRibbonMazeConfig()
 
     --
     -- create config object
-    --
-    local config = createRibbonMazeConfig()
+    local surface = (event and event.surface) and event.surface.name or "nauvis"
+    local config = createRibbonMazeConfig(surface)
     if not config then
         error('createRibbonMazeConfig() returned nil')
     end
