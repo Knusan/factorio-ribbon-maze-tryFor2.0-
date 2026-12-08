@@ -23,7 +23,7 @@
 data:extend {{
     type = "recipe",
     name = "geocomposite",
-    category = "chemistry",
+    categories = {"chemistry"},
     energy_required = 1.25,
     enabled = false,
     always_show_made_in = true,

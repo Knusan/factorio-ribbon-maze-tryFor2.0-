@@ -61,50 +61,41 @@ local function terraformingEdge(config, surface, tileX, tileY)
 end
 
 function mazeTerraformingResultHandler(event)
-    -- Sikre at vi har en gyldig enhet å jobbe med før vi gjør tunge kall
     if not (event.entity and event.entity.valid and event.entity.name == "maze-terraforming-result") then
         return
     end
 
-    local config = ribbonMazeConfig()
     local surface = event.entity.surface
-    
-    -- Finn målet (bør være nøyaktig på samme posisjon)
+    local config = ribbonMazeSurfaceConfig(surface)
+
     local target = surface.find_entity("maze-terraforming-target", event.entity.position)
-    
+
     if target and target.valid then
         local position = target.position
         local updatedTiles = {}
-        
-        -- 1. IDENTIFISER FLISER SOM SKAL ENDRES
+
         for _, templatePos in pairs(circleTemplate) do
             local tileX = position.x + templatePos[1]
             local tileY = position.y + templatePos[2]
-            
+
             if surface.get_tile(tileX, tileY).name == config.mazeWallTile then
                 table.insert(updatedTiles, {name = config.waterTile, position = {tileX, tileY}})
             end
         end
 
-        -- 2. OPPDATER FLISENE
-        -- VIKTIG: I Factorio 2.0 bør du sette de fire siste argumentene til 'true' 
-        -- for å tvinge gjennom vannplassering på planeter som Vulcanus, oppdatere kartet og fikse kanter.
         surface.set_tiles(updatedTiles, true, true, true, true)
 
-        -- 3. HÅNDTER MANGROVER LANGS KANTENE
-        -- VIKTIG ENDRING: 'global' er erstattet med 'storage' i Factorio 2.0!
-        if storage.modSurfaceInfo and storage.modSurfaceInfo[surface.name] then
+        if config.hasWaterFeatures and storage.modSurfaceInfo and storage.modSurfaceInfo[surface.name] then
             local modSurfaceInfo = storage.modSurfaceInfo[surface.name]
-            
+
             for _, templatePos in pairs(circleTemplate) do
                 local tileX = position.x + templatePos[1]
                 local tileY = position.y + templatePos[2]
-                
+
                 if terraformingEdge(config, surface, tileX, tileY) then
                     local randMangrove = Cmwc.randFraction(modSurfaceInfo.terraformingMangroveRng)
-                    
+
                     if randMangrove <= config.mangroveDensity then
-                        -- Sjekk om posisjonen faktisk er ledig før vi spawner et tre (unngår krasj/overlapping)
                         if surface.can_place_entity{name = "mangrove-avicennia", position = {tileX, tileY}} then
                             if config.mangroveGreenRawRatio == 1 or randMangrove <= (config.mangroveDensity * config.mangroveGreenRawRatio) then
                                 surface.create_entity{name = "mangrove-avicennia", position = {tileX, tileY}}
@@ -117,62 +108,12 @@ function mazeTerraformingResultHandler(event)
             end
         end
 
-        -- 4. RYDD OPP ENHETER
         if event.entity.valid then
             event.entity.destroy()
         end
 
         if target.valid then
             target.destroy()
-        end
-    end
-end
-
-function mazeTerraformingResultHandler2(event)
-
-    local config = ribbonMazeConfig()
-
-    if event.entity.name == "maze-terraforming-result" then
-        local surface = event.entity.surface
-        local target = surface.find_entity("maze-terraforming-target", event.entity.position)
-        if target then
-            local position = target.position
-            local updatedTiles = {}
-            for _, templatePos in pairs(circleTemplate) do
-                local tileX = position.x+templatePos[1]
-                local tileY = position.y+templatePos[2]
-                if surface.get_tile(tileX, tileY).name == config.mazeWallTile then
-                    table.insert(updatedTiles, {name = config.waterTile, position = {tileX, tileY}})
-                end
-            end
-
-            surface.set_tiles(updatedTiles)
-
-            local modSurfaceInfo = storage.modSurfaceInfo[surface.name]
-            for _, templatePos in pairs(circleTemplate) do
-                local tileX = position.x+templatePos[1]
-                local tileY = position.y+templatePos[2]
-                if terraformingEdge(config, surface, tileX, tileY) then
-                    local randMangrove = Cmwc.randFraction(modSurfaceInfo.terraformingMangroveRng)
-                    if randMangrove <= config.mangroveDensity then
-                        if config.mangroveGreenRawRatio == 1 or randMangrove <= (config.mangroveDensity * config.mangroveGreenRawRatio) then
-                            surface.create_entity{name="mangrove-avicennia", position={tileX,tileY}}
-                        else
-                            surface.create_entity{name="mangrove-bruguiera", position={tileX,tileY}}
-                        end
-                    end
-                end
-            end
-
-            -- the event entity should be destroyed while setting the tiles due to collisions, but ensure their removal:
-            if event.entity.valid then
-                event.entity.destroy()
-            end
-
-            -- the target does not collide with water, and must be removed by force:
-            if target.valid then
-                target.destroy()
-            end
         end
     end
 end

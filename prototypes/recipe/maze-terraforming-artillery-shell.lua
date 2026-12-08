@@ -25,7 +25,7 @@ data:extend{{
     name = "maze-terraforming-artillery-shell",
     enabled = false,
     energy_required = 30,
-    category = "crafting-with-fluid",
+    categories = {"crafting-with-fluid"},
     always_show_made_in = true,
     ingredients = {
         {type="item", name="landfill", amount=16},

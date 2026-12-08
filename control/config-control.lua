@@ -27,34 +27,31 @@
 storage=storage
 
 function updateRibbonMazeConfig()
-
-    --
-    -- create config object
-    local surface = (event and event.surface) and event.surface.name or "nauvis"
-    local config = createRibbonMazeConfig(surface)
+    local config = createRibbonMazeConfig()
     if not config then
         error('createRibbonMazeConfig() returned nil')
     end
 
-    --
-    -- perform any checks and calculations
-    --
-    local resourceMatrixMax = 0
-    for k,_ in pairs(config.resourceMatrix) do
-        if k > resourceMatrixMax then
-            resourceMatrixMax = k
-        end
-    end
-    config.resourceMatrixMax = resourceMatrixMax
-
-    --
-    -- assign to storage
-    --
-    storage["ribbonMazeConfig"] = config 
+    storage["ribbonMazeConfig"] = config
+    storage["ribbonMazeSurfaceConfigs"] = {}
     return config
 end
 
--- Accessor function used throughout the mod:
+-- Accessor for shared global configuration:
 function ribbonMazeConfig()
     return storage["ribbonMazeConfig"] or updateRibbonMazeConfig()
+end
+
+-- Accessor for per-planet configuration (cached per surface):
+function ribbonMazeSurfaceConfig(surface)
+    local baseConfig = ribbonMazeConfig()
+    storage["ribbonMazeSurfaceConfigs"] = storage["ribbonMazeSurfaceConfigs"] or {}
+
+    local surfaceName = surface.name
+    local surfaceConfig = storage["ribbonMazeSurfaceConfigs"][surfaceName]
+    if not surfaceConfig then
+        surfaceConfig = createSurfaceMazeConfig(baseConfig, surface)
+        storage["ribbonMazeSurfaceConfigs"][surfaceName] = surfaceConfig
+    end
+    return surfaceConfig
 end

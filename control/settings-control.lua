@@ -35,7 +35,7 @@ local function infiniteOre(entityPrototype)
     end
 end
 
-local function deadEndEnabled(settingsGlobal, resource)
+local function deadEndEnabled(settingsGlobal, resource, isNauvis)
 
     local entityPrototype = prototypes.entity[resource]
     if not entityPrototype then
@@ -48,11 +48,11 @@ local function deadEndEnabled(settingsGlobal, resource)
     if infiniteOre(entityPrototype) then
         -- infinite ores may or may not have an autoplace specification depending upon whether RSO is installed; to
         -- avoid confusion we have a specific setting to decide how to treat infinite resources
-        return settingsGlobal["ribbon-maze-mod-resources"].value and
+        return (not isNauvis or settingsGlobal["ribbon-maze-mod-resources"].value) and
                 settingsGlobal["ribbon-maze-separate-out-infinite-ores"].value
     end
 
-    if not entityPrototype.autoplace_specification then
+    if isNauvis and not entityPrototype.autoplace_specification then
         return false
     end
 
@@ -78,6 +78,11 @@ local function deadEndEnabled(settingsGlobal, resource)
 
     if resource == "uranium-ore" then
         return settingsGlobal["ribbon-maze-uranium-ore"].value
+    end
+
+    -- On non-Nauvis planets (Space Age and modded planets), include native planet resources by default
+    if not isNauvis then
+        return true
     end
 
     return settingsGlobal["ribbon-maze-mod-resources"].value
@@ -124,6 +129,12 @@ mixedOreStrengths["coal"] = 2
 mixedOreStrengths["stone"] = 1
 mixedOreStrengths["uranium-ore"] = 0
 mixedOreStrengths["crude-oil"] = 0
+-- space age
+mixedOreStrengths["calcite"] = 2
+mixedOreStrengths["sulfuric-acid-geyser"] = 0
+mixedOreStrengths["scrap"] = 1
+mixedOreStrengths["lithium-brine"] = 0
+mixedOreStrengths["fluorine-vent"] = 0
 -- bob's ores:
 mixedOreStrengths["bauxite-ore"] = 0
 mixedOreStrengths["cobalt-ore"] = 0
@@ -166,6 +177,12 @@ resourceCorridorDepths["copper-ore"] = {2} -- 6 hardcoded below
 resourceCorridorDepths["stone"] = {2,6}
 resourceCorridorDepths["crude-oil"] = {10} -- 8 hardcoded below
 resourceCorridorDepths["uranium-ore"] = {} -- 10 hardcoded below
+-- space age
+resourceCorridorDepths["calcite"] = {2,4}
+resourceCorridorDepths["sulfuric-acid-geyser"] = {4,6,8}
+resourceCorridorDepths["scrap"] = {2,4,6,8,10}
+resourceCorridorDepths["lithium-brine"] = {4,6,8,10}
+resourceCorridorDepths["fluorine-vent"] = {6,8,10}
 -- bob's ores:
 resourceCorridorDepths["bauxite-ore"] = {6,8}
 resourceCorridorDepths["cobalt-ore"] = {8,10}
@@ -252,71 +269,245 @@ local function resourceAlignment(resource)
     return {xPositions = xPositions, yPositions = yPositions}
 end
 
--- This function must be called createRibbonMazeConfig(). It is recommended to use only settings, but storage/game are
--- also available. It can be relatively expensive because it is only run on settings/configuration change.
-function createRibbonMazeConfig(surface)
+local PREFERRED_LAND_TILES = {
+    nauvis = "red-desert-0",
+    vulcanus = "volcanic-ash-dark",
+    gleba = "midland-turquoise-bark",
+    fulgora = "fulgoran-sand",
+    aquilo = "snow-flat",
+}
 
-    -- idea here is to access the settings table just once per event, for performance
+local PREFERRED_LIQUID_TILES = {
+    nauvis = "water",
+    vulcanus = "lava",
+    gleba = "gleba-deep-lake",
+    fulgora = "oil-ocean-deep",
+    aquilo = "ammoniacal-ocean",
+}
+
+local function tileBlocksLayer(tilePrototype, layer)
+    return tilePrototype ~= nil and
+            tilePrototype.collision_mask ~= nil and
+            tilePrototype.collision_mask.layers ~= nil and
+            tilePrototype.collision_mask.layers[layer] == true
+end
+
+local function sortedKeys(tbl)
+    local keys = {}
+    if tbl then
+        for k, _ in pairs(tbl) do
+            table.insert(keys, k)
+        end
+        table.sort(keys)
+    end
+    return keys
+end
+
+function isRibbonMazeSurface(surface)
+    if not (surface and surface.valid) then
+        return false
+    end
+    if surface.platform ~= nil then
+        return false
+    end
+    return surface.planet ~= nil or surface.name == "nauvis"
+end
+
+local function detectSurfaceTiles(surface, mazeWallTile)
+    local surfaceName = surface.name
+    local mgs = surface.map_gen_settings
+    local tileSettings = mgs and mgs.autoplace_settings and mgs.autoplace_settings.tile and mgs.autoplace_settings.tile.settings
+    local surfaceTileNames = sortedKeys(tileSettings)
+    local surfaceTileSet = {}
+    for _, name in ipairs(surfaceTileNames) do
+        surfaceTileSet[name] = true
+    end
+
+    -- Pick walkable, buildable fallback land tile native to this planet
+    local fallbackLandTile = PREFERRED_LAND_TILES[surfaceName]
+    if not (fallbackLandTile and prototypes.tile[fallbackLandTile] and (surfaceName == "nauvis" or surfaceTileSet[fallbackLandTile])) then
+        fallbackLandTile = nil
+        for _, tileName in ipairs(surfaceTileNames) do
+            local proto = prototypes.tile[tileName]
+            if proto and tileName ~= "out-of-map" and tileName ~= mazeWallTile and
+                    not proto.fluid and
+                    not tileBlocksLayer(proto, "player") and
+                    not tileBlocksLayer(proto, "object") then
+                fallbackLandTile = tileName
+                break
+            end
+        end
+        if not fallbackLandTile then
+            for _, tileName in ipairs(surfaceTileNames) do
+                local proto = prototypes.tile[tileName]
+                if proto and tileName ~= "out-of-map" and tileName ~= mazeWallTile and
+                        not tileBlocksLayer(proto, "player") then
+                    fallbackLandTile = tileName
+                    break
+                end
+            end
+        end
+        fallbackLandTile = fallbackLandTile or (prototypes.tile["red-desert-0"] and "red-desert-0") or "grass-1"
+    end
+
+    -- Pick impassable liquid tile native to this planet (for row 0, water_ dead ends, and terraforming)
+    local waterTile = PREFERRED_LIQUID_TILES[surfaceName]
+    if not (waterTile and prototypes.tile[waterTile] and (surfaceName == "nauvis" or surfaceTileSet[waterTile])) then
+        waterTile = nil
+        for _, tileName in ipairs(surfaceTileNames) do
+            local proto = prototypes.tile[tileName]
+            if proto and tileName ~= mazeWallTile and proto.fluid and tileBlocksLayer(proto, "player") then
+                waterTile = tileName
+                break
+            end
+        end
+        if not waterTile then
+            for _, tileName in ipairs(surfaceTileNames) do
+                local proto = prototypes.tile[tileName]
+                if proto and tileName ~= mazeWallTile and proto.fluid then
+                    waterTile = tileName
+                    break
+                end
+            end
+        end
+        waterTile = waterTile or "water"
+    end
+
+    -- Replace impassable tiles inside corridors with walkable native ground so corridors are never blocked
+    local waterTileReplacement = {}
+    if surfaceName == "nauvis" then
+        waterTileReplacement["water"] = "red-desert-0"
+        waterTileReplacement["water-green"] = "red-desert-1"
+        waterTileReplacement["deepwater"] = "red-desert-2"
+        waterTileReplacement["deepwater-green"] = "red-desert-3"
+    end
+    for _, tileName in ipairs(surfaceTileNames) do
+        local proto = prototypes.tile[tileName]
+        if proto and tileName ~= "out-of-map" and tileName ~= mazeWallTile and
+                not waterTileReplacement[tileName] and tileBlocksLayer(proto, "player") then
+            waterTileReplacement[tileName] = fallbackLandTile
+        end
+    end
+    local waterTileProto = prototypes.tile[waterTile]
+    if waterTileProto and tileBlocksLayer(waterTileProto, "player") and not waterTileReplacement[waterTile] then
+        waterTileReplacement[waterTile] = fallbackLandTile
+    end
+
+    local hasWaterFeatures = waterTileProto ~= nil and waterTileProto.fluid == "water"
+    return waterTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures
+end
+
+local function collectSurfaceResourceNames(surface, settingsGlobal)
+    local isNauvis = surface.name == "nauvis"
+    local mgs = surface.map_gen_settings
+    local entitySettings = mgs and mgs.autoplace_settings and mgs.autoplace_settings.entity and mgs.autoplace_settings.entity.settings
+    local autoplaceControls = mgs and mgs.autoplace_controls
+
+    local candidateSet = {}
+    local foundInEntitySettings = false
+    if entitySettings then
+        for name, _ in pairs(entitySettings) do
+            local proto = prototypes.entity[name]
+            if proto and proto.type == "resource" then
+                candidateSet[name] = true
+                foundInEntitySettings = true
+            end
+        end
+    end
+
+    -- Include resources registered via this surface's autoplace_controls (covers modded ores on Nauvis or modded planets)
+    if (not foundInEntitySettings) or (isNauvis and settingsGlobal["ribbon-maze-mod-resources"].value) then
+        for name, proto in pairs(prototypes.entity) do
+            if proto.type == "resource" then
+                local spec = proto.autoplace_specification
+                if autoplaceControls and spec and spec.control and autoplaceControls[spec.control] then
+                    candidateSet[name] = true
+                elseif isNauvis and not foundInEntitySettings and spec then
+                    candidateSet[name] = true
+                end
+            end
+        end
+    end
+
+    -- Include infinite-* equivalents for any resource present on this surface
+    for name, proto in pairs(prototypes.entity) do
+        local finiteOre = infiniteOre(proto)
+        if finiteOre and candidateSet[finiteOre] then
+            candidateSet[name] = true
+        end
+    end
+
+    return sortedKeys(candidateSet)
+end
+
+-- Shared global configuration (settings & prototype-wide data). Per-planet tile/resource data is built by
+-- createSurfaceMazeConfig(baseConfig, surface).
+function createRibbonMazeConfig()
     local settingsGlobal = settings.global
 
-    local waterTileReplacement = {}
-    waterTileReplacement["water"] = "red-desert-0"
-    waterTileReplacement["water-green"] = "red-desert-1"
-    waterTileReplacement["deepwater"] = "red-desert-2"
-    waterTileReplacement["deepwater-green"] = "red-desert-3"
-    waterTileReplacement["volcanic-ash-light"] = "volcanic-ash-dark"
-    waterTileReplacement["volcanic-ash-dark"]  = "volcanic-ash-dark"
-    waterTileReplacement["volcanic-soil-light"] = "volcanic-ash-dark"
-    waterTileReplacement["volcanic-soil-dark"]  = "volcanic-ash-dark"
-    waterTileReplacement["basalt-1"]           = "volcanic-ash-dark"
-    waterTileReplacement["basalt-2"]           = "volcanic-ash-dark"
-    waterTileReplacement["basalt-3"]           = "volcanic-ash-dark"
-    waterTileReplacement["basalt-chunk-vis"]   = "volcanic-ash-dark"
-    waterTileReplacement["lava"]               = "volcanic-ash-dark"
-    waterTileReplacement["lava-hot"]           = "volcanic-ash-dark"
+    local fish = {}
+    for _, name in ipairs(sortedKeys(prototypes.entity)) do
+        if prototypes.entity[name].type == "fish" then
+            table.insert(fish, name)
+        end
+    end
 
-    local resourceMatrix = {}
-    resourceMatrix[2] = {}
-    resourceMatrix[4] = {}
-    resourceMatrix[6] = {}
-    resourceMatrix[8] = {}
-    resourceMatrix[10] = {}
+    local minMixedResourcesPatchworkSize = settingsGlobal["ribbon-maze-mixed-patchwork-min"].value
+    local maxMixedResourcesPatchworkSize = settingsGlobal["ribbon-maze-mixed-patchwork-max"].value
+    if maxMixedResourcesPatchworkSize < minMixedResourcesPatchworkSize then
+        maxMixedResourcesPatchworkSize = minMixedResourcesPatchworkSize
+    end
+
+    return {
+        terraformingPrototypesEnabled = true,
+        mazeWallTile = "water-green",
+        mazeDefaultWidthChunks = settingsGlobal["ribbon-maze-blocks"].value,
+        mazeMaxWidthChunks = 70,
+        mazeBlockSize = settingsGlobal["ribbon-maze-block-size"].value,
+        resourceStretchFactor = settingsGlobal["ribbon-maze-resource-stretch-factor"].value,
+        infiniteOreStretchFactor = settingsGlobal["ribbon-maze-infinite-ore-stretch-factor"].value,
+        minMixedResourcesPatchworkSize = minMixedResourcesPatchworkSize,
+        maxMixedResourcesPatchworkSize = maxMixedResourcesPatchworkSize,
+        clearMazeStartChunks = settingsGlobal["ribbon-maze-clear-start"].value,
+        loopChance = settingsGlobal["ribbon-maze-loop-chance"].value,
+        clearingChance = settingsGlobal["ribbon-maze-clearing-chance"].value,
+        clearingSizeMax = settingsGlobal["ribbon-maze-clearing-size-max"].value,
+        mangroveDensity = settingsGlobal["ribbon-maze-mangrove-density"].value,
+        mangroveGreenRawRatio = settingsGlobal["ribbon-maze-green-raw-ratio"].value,
+        fishPerChunk = 10,
+        fishList = fish,
+    }
+end
+
+-- Build per-planet configuration derived from the surface's own map_gen_settings (works for Nauvis, all Space Age
+-- planets, and modded planets).
+function createSurfaceMazeConfig(baseConfig, surface)
+    local settingsGlobal = settings.global
+    local isNauvis = surface.name == "nauvis"
+    local candidateNames = collectSurfaceResourceNames(surface, settingsGlobal)
+    local candidateSet = {}
+    for _, name in ipairs(candidateNames) do
+        candidateSet[name] = true
+    end
+
+    local waterTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures = detectSurfaceTiles(surface, baseConfig.mazeWallTile)
+
+    local resourceMatrix = {
+        [2] = {},
+        [4] = {},
+        [6] = {},
+        [8] = {},
+        [10] = {},
+    }
 
     local mixedOresPreferred = settingsGlobal["ribbon-maze-mixed-preferred"].value
 
-    -- initial resources, hardcoded to ensure they take the first available corridor of the given depth:
-    if mixedOresPreferred then
-        table.insert(resourceMatrix[2], "mixed_")
-        table.insert(resourceMatrix[4], "mixed_")
-        table.insert(resourceMatrix[6], "mixed_")
-    else
-        if deadEndEnabled(settingsGlobal, "iron-ore") then
-            table.insert(resourceMatrix[2], "iron-ore")
-        end
-
-        if deadEndEnabled(settingsGlobal, "coal") then
-            table.insert(resourceMatrix[4], "coal")
-        end
-
-        if deadEndEnabled(settingsGlobal, "copper-ore") then
-            table.insert(resourceMatrix[6], "copper-ore")
-        end
-    end
-
-    if deadEndEnabled(settingsGlobal, "crude-oil") then
-        table.insert(resourceMatrix[8], "crude-oil")
-    end
-
-    if deadEndEnabled(settingsGlobal, "uranium-ore") then
-        table.insert(resourceMatrix[10], "uranium-ore")
-    end
-
-    if settingsGlobal["ribbon-maze-water-resource"].value then
-        table.insert(resourceMatrix[8], "water_")
-        table.insert(resourceMatrix[10], "water_")
+    local function enabledOnSurface(resource)
+        return candidateSet[resource] == true and deadEndEnabled(settingsGlobal, resource, isNauvis)
     end
 
     local resources = {}
+    local enabledResourceList = {}
     local mixedResources = {}
     local forcedMixedResources = {}
 
@@ -327,30 +518,18 @@ function createRibbonMazeConfig(surface)
         infiniteOres = nil
     end
 
-    local fish = {}
-
-    for name,prototype in pairs(prototypes.entity) do
-        if prototype.type=="fish" then
-            table.insert(fish, name)
-        end
-        if deadEndEnabled(settingsGlobal, name) then
-
+    for _, name in ipairs(candidateNames) do
+        local prototype = prototypes.entity[name]
+        if deadEndEnabled(settingsGlobal, name, isNauvis) then
             resources[name] = true
-            local mixedOreStrength = mixedOreStrengths[name] or guessMixedOreStrength(name)
+            table.insert(enabledResourceList, name)
 
-            local resourceCorridorDepth = resourceCorridorDepths[name] or guessResourceCorridorDepths(name)
-            for _,depth in pairs(resourceCorridorDepth) do
-                if not resourceMatrix[depth] then
-                    resourceMatrix[depth] = {}
-                end
-                if mixedOresPreferred and mixedOreStrength > 0 then
-                    table.insert(resourceMatrix[depth], "mixed_")
-                else
-                    table.insert(resourceMatrix[depth], name)
-                end
+            local mixedOreStrength = mixedOreStrengths[name]
+            if mixedOreStrength == nil then
+                mixedOreStrength = guessMixedOreStrength(name)
             end
 
-            for i=1,mixedOreStrength do
+            for _ = 1, mixedOreStrength do
                 table.insert(mixedResources, name)
             end
             if mixedOreStrength > 0 then
@@ -358,125 +537,137 @@ function createRibbonMazeConfig(surface)
             end
         elseif infiniteOres then
             local finiteOre = infiniteOre(prototype)
-            if finiteOre and deadEndEnabled(settingsGlobal, finiteOre) then
+            if finiteOre and enabledOnSurface(finiteOre) then
                 infiniteOres[finiteOre] = name
                 resources[name] = true
             end
         end
     end
 
-    local ensureResources = {}
+    -- Preserve Nauvis first-corridor guarantees when those resources exist on this surface
+    if mixedOresPreferred and #mixedResources > 0 then
+        table.insert(resourceMatrix[2], "mixed_")
+        table.insert(resourceMatrix[4], "mixed_")
+        table.insert(resourceMatrix[6], "mixed_")
+    else
+        if enabledOnSurface("iron-ore") then
+            table.insert(resourceMatrix[2], "iron-ore")
+        end
+        if enabledOnSurface("coal") then
+            table.insert(resourceMatrix[4], "coal")
+        end
+        if enabledOnSurface("copper-ore") then
+            table.insert(resourceMatrix[6], "copper-ore")
+        end
+    end
 
-    if deadEndEnabled(settingsGlobal, "crude-oil") then
+    if enabledOnSurface("crude-oil") then
+        table.insert(resourceMatrix[8], "crude-oil")
+    end
+
+    if enabledOnSurface("uranium-ore") then
+        table.insert(resourceMatrix[10], "uranium-ore")
+    end
+
+    if settingsGlobal["ribbon-maze-water-resource"].value then
+        table.insert(resourceMatrix[8], "water_")
+        table.insert(resourceMatrix[10], "water_")
+    end
+
+    for _, name in ipairs(enabledResourceList) do
+        local mixedOreStrength = mixedOreStrengths[name]
+        if mixedOreStrength == nil then
+            mixedOreStrength = guessMixedOreStrength(name)
+        end
+
+        local depths = resourceCorridorDepths[name] or guessResourceCorridorDepths(name)
+        for _, depth in ipairs(depths) do
+            if not resourceMatrix[depth] then
+                resourceMatrix[depth] = {}
+            end
+            if mixedOresPreferred and mixedOreStrength > 0 then
+                table.insert(resourceMatrix[depth], "mixed_")
+            else
+                table.insert(resourceMatrix[depth], name)
+            end
+        end
+    end
+
+    -- Guarantee every even depth 2..10 has at least one choice if this planet has any enabled resources
+    if #enabledResourceList > 0 then
+        for depth = 2, 10, 2 do
+            if not resourceMatrix[depth] or #resourceMatrix[depth] == 0 then
+                resourceMatrix[depth] = {}
+                for _, name in ipairs(enabledResourceList) do
+                    table.insert(resourceMatrix[depth], name)
+                end
+            end
+        end
+    end
+
+    local resourceMatrixMax = 10
+    for k, _ in pairs(resourceMatrix) do
+        if k > resourceMatrixMax then
+            resourceMatrixMax = k
+        end
+    end
+
+    local ensureResources = {}
+    if enabledOnSurface("crude-oil") then
         ensureResources["crude-oil"] = {
             fallbackY = 9,
             maxY = 32,
             reveal = settingsGlobal["ribbon-maze-chart-nearby-crude-oil"].value,
         }
     end
-
-    if deadEndEnabled(settingsGlobal, "uranium-ore") then
+    if enabledOnSurface("uranium-ore") then
         ensureResources["uranium-ore"] = {
             fallbackY = 17,
             maxY = 32,
             reveal = settingsGlobal["ribbon-maze-chart-nearby-uranium-ore"].value,
         }
     end
-
-    local minMixedResourcesPatchworkSize =  settingsGlobal["ribbon-maze-mixed-patchwork-min"].value
-    local maxMixedResourcesPatchworkSize =  settingsGlobal["ribbon-maze-mixed-patchwork-max"].value
-    if maxMixedResourcesPatchworkSize < minMixedResourcesPatchworkSize then
-        maxMixedResourcesPatchworkSize = minMixedResourcesPatchworkSize
+    if not isNauvis then
+        for _, name in ipairs(enabledResourceList) do
+            if not ensureResources[name] then
+                local proto = prototypes.entity[name]
+                local isBasicSolid = proto and proto.resource_category == "basic-solid" and not (proto.mineable_properties and proto.mineable_properties.required_fluid)
+                ensureResources[name] = {
+                    fallbackY = isBasicSolid and 5 or 9,
+                    maxY = 32,
+                    reveal = false,
+                }
+            end
+        end
     end
 
-    local clearMazeStartChunks = settingsGlobal["ribbon-maze-clear-start"].value
-
     local resourceAlignments = {}
-    for r,_ in pairs(resources) do
+    for r, _ in pairs(resources) do
         local alignment = resourceAlignment(r)
         if alignment then
             resourceAlignments[r] = alignment
         end
     end
 
-    local config2 = {
-        -- True if terraforming prototypes are available, in which case entities and forces will be created to allow
-        -- automated terraforming with artillery
-        terraformingPrototypesEnabled = true,
-
-        -- Surfaces for the mod to manage; by default only nauvis to avoid conflict with other mods
-        modSurfaces = {"nauvis","vulcanus","gleba","fulgora","aquilo"},
-
-        -- Tile to use for water placed at the start of the maze ("row zero").
-        waterTile = "water",
-
-        -- By default, water-green is reused as a maze wall and its prototype modified, rather than using the out-of-map
-        -- tile. This means we can reuse the transitions set up by the base mod with no extra effort.
-        mazeWallTile = "water-green",
-
-        -- Replace water tiles so that water doesn't block exploration
-        waterTileReplacement = waterTileReplacement,
-
-        -- Maze dimensions are calculated from the narrowist finite map size or else use the default width
-        -- This default is chosen to allow a be 3 radars in width, so one radar can't reveal it all, and provide some
-        -- variability
-        mazeDefaultWidthChunks = settingsGlobal["ribbon-maze-blocks"].value,
-
-        -- Maximum is just some defensive programming; the maze algorithm should actually be very efficient
-        mazeMaxWidthChunks = 70,
-
-        mazeBlockSize = settingsGlobal["ribbon-maze-block-size"].value,
-
-        -- Make sure resources like oil and uranium appear with in a tolerable distance, and optionally reveal their
-        -- location so that people can assess if they are happy with the map
-        ensureResources = ensureResources,
-
-        -- The ores which are controlled by the mod. Only resources in this table will be added to dead ends and
-        -- forcibly removed from other locations.
-        resources = resources,
-        resourceAlignments = resourceAlignments,
-        resourceStretchFactor = settingsGlobal["ribbon-maze-resource-stretch-factor"].value,
-
-        -- Infinite equivalents of ores, to place them at the centre of resource patches
-        infiniteOres = infiniteOres,
-        infiniteOreStretchFactor = settingsGlobal["ribbon-maze-infinite-ore-stretch-factor"].value,
-
-        -- Mixed ores near start are picked randomly from this array; duplicate entries increase a resource's
-        -- odds of being picked.
-        mixedResources = mixedResources,
-        -- There will be at least one of any forced mixed resources in a patch, space permitting:
-        forcedMixedResources = forcedMixedResources,
-        minMixedResourcesPatchworkSize = minMixedResourcesPatchworkSize,
-        maxMixedResourcesPatchworkSize = maxMixedResourcesPatchworkSize,
-        mixedResourcesMultiplier = (#forcedMixedResources / 4) or 1,
-
-        -- The resource matrix controls which resources can be picked at a given length of corridor (i.e. a length of
-        -- maze with no junctions; bends are ok though). Only even numbers are possible. Corridor length calculation is
-        -- capped at the highest index given in the table.
-        -- The first time a corridor of a given length is looked at, the first entry is picked. So the first resource
-        -- created in a corridor of length 10 will always be uranium. After that, it is random. Resources are always
-        -- calcuated in order rom bottom-left to top-right.
-        resourceMatrix = resourceMatrix,
-
-        -- Creates a clear maze of this many chunks
-        clearMazeStartChunks = clearMazeStartChunks,
-
-        loopChance = settingsGlobal["ribbon-maze-loop-chance"].value,
-        clearingChance = settingsGlobal["ribbon-maze-clearing-chance"].value,
-        clearingSizeMax = settingsGlobal["ribbon-maze-clearing-size-max"].value,
-
-        mangroveDensity = settingsGlobal["ribbon-maze-mangrove-density"].value,
-        mangroveGreenRawRatio = settingsGlobal["ribbon-maze-green-raw-ratio"].value,
-
-        fishPerChunk = 10,
-        fishList = fish,
-    }
-
-     if surface and surface.name == "vulcanus" then
-        config2.mazeWallTile = "basalt-1"   -- Gjør murene til mørk vulkanstein
-        config2.waterTile = "lava"          -- Valgfritt: Gjør vann-stier om til lava!
+    local surfaceConfig = {}
+    for k, v in pairs(baseConfig) do
+        surfaceConfig[k] = v
     end
 
-    storage["ribbonMazeConfig"] = config2
-    return config2
+    surfaceConfig.surfaceName = surface.name
+    surfaceConfig.waterTile = waterTile
+    surfaceConfig.fallbackLandTile = fallbackLandTile
+    surfaceConfig.waterTileReplacement = waterTileReplacement
+    surfaceConfig.hasWaterFeatures = hasWaterFeatures
+    surfaceConfig.ensureResources = ensureResources
+    surfaceConfig.resources = resources
+    surfaceConfig.resourceAlignments = resourceAlignments
+    surfaceConfig.infiniteOres = infiniteOres
+    surfaceConfig.mixedResources = mixedResources
+    surfaceConfig.forcedMixedResources = forcedMixedResources
+    surfaceConfig.mixedResourcesMultiplier = #forcedMixedResources > 0 and math.max(#forcedMixedResources / 4, 1) or 1
+    surfaceConfig.resourceMatrix = resourceMatrix
+    surfaceConfig.resourceMatrixMax = resourceMatrixMax
+
+    return surfaceConfig
 end

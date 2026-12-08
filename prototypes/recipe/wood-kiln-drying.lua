@@ -23,7 +23,7 @@
 data:extend {{
     type = "recipe",
     name = "wood-kiln-drying",
-    category = "smelting",
+    categories = {"smelting"},
     energy_required = 7.0,
     enabled = false,
     ingredients = {

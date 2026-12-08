@@ -1,11 +1,11 @@
 {
   "name": "RibbonMaze20",
-  "version": "2.0.2",
-  "title": "Ribbon Maze (fix for 2.0)",
+  "version": "2.1.0",
+  "title": "Ribbon Maze (2.1 + All Planets)",
   "author": "H8UL",
   "contact": "h8ul.mods@gmail.com, kajacx@gmail.com",
   "homepage": "https://mods.factorio.com/user/h8ul",
-  "factorio_version": "2.0",
-  "dependencies": ["base >= 2.0"],
-  "description": "The maze itself is destined to be automated. Original mod by H8UL. Fixed for 1.1 by kajacx. Fixed for 2.0 by Knusan"
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1"],
+  "description": "The maze itself is destined to be automated. Original mod by H8UL. Fixed for 1.1 by kajacx. Updated for 2.1 and all planets by Knusan."
 }

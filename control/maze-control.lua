@@ -104,23 +104,26 @@ local function calculateResource(config, surface, modSurfaceInfo, x, y)
     end
 
     local isMazeStart = modSurfaceInfo.mazeStartCoordinates.x == x and modSurfaceInfo.mazeStartCoordinates.y == y
+    local hasMixed = config.mixedResources and #config.mixedResources > 0
 
     local choice
 
-    if isMazeStart then
+    if isMazeStart and hasMixed then
         choice = "mixed_"
     else
-        if y <= 7 and deadEnd.corridorLength == 2 then
+        local possibilities = config.resourceMatrix[deadEnd.corridorLength]
+        if y <= 7 and deadEnd.corridorLength == 2 and hasMixed then
             choice = "mixed_"
-        elseif modSurfaceInfo.corridorStats[deadEnd.corridorLength] then
-            local possibilities = config.resourceMatrix[deadEnd.corridorLength]
-            local randomIndex = Cmwc.randRange(modSurfaceInfo.resourceGridRng, 1, #possibilities)
-            choice = possibilities[randomIndex]
-        else
-            choice = config.resourceMatrix[deadEnd.corridorLength][1]
+        elseif possibilities and #possibilities > 0 then
+            if (modSurfaceInfo.corridorStats[deadEnd.corridorLength] or 0) > 0 then
+                local randomIndex = Cmwc.randRange(modSurfaceInfo.resourceGridRng, 1, #possibilities)
+                choice = possibilities[randomIndex]
+            else
+                choice = possibilities[1]
+            end
         end
 
-        modSurfaceInfo.corridorStats[deadEnd.corridorLength] = modSurfaceInfo.corridorStats[deadEnd.corridorLength] + 1
+        modSurfaceInfo.corridorStats[deadEnd.corridorLength] = (modSurfaceInfo.corridorStats[deadEnd.corridorLength] or 0) + 1
     end
 
     if not choice then
@@ -165,6 +168,15 @@ function resourceAt(config, surface, modSurfaceInfo, coordinates)
     end
 end
 
+local function isClaimedFirstResource(modSurfaceInfo, x, y)
+    for _, pos in pairs(modSurfaceInfo.firstResource) do
+        if pos.x == x and pos.y == y then
+            return true
+        end
+    end
+    return false
+end
+
 local function ensureResource(config, surface, modSurfaceInfo, chunksX, chunksY, fallbackY, desiredResource)
     for findY = 1, chunksY, 2 do
         for findX = 1, chunksX, 2 do
@@ -176,14 +188,16 @@ local function ensureResource(config, surface, modSurfaceInfo, chunksX, chunksY,
         end
     end
 
-    -- Couldn't find crude oil near enough, so replace another resource somewhere from row 7 onwards
+    -- Couldn't find resource near enough, so replace an unclaimed resource from fallbackY onwards
     for findY = fallbackY, chunksY, 2 do
         for findX = 1, chunksX, 2 do
-            local resource = resourceAt(config, surface, modSurfaceInfo, {x=findX, y=findY})
-            if resource and resource.resourceName then
-                modSurfaceInfo.firstResource[desiredResource] = {x=findX, y=findY}
-                resource.resourceName = desiredResource
-                return
+            if not isClaimedFirstResource(modSurfaceInfo, findX, findY) then
+                local resource = resourceAt(config, surface, modSurfaceInfo, {x=findX, y=findY})
+                if resource and resource.resourceName then
+                    modSurfaceInfo.firstResource[desiredResource] = {x=findX, y=findY}
+                    resource.resourceName = desiredResource
+                    return
+                end
             end
         end
     end
@@ -268,7 +282,13 @@ local function initModSurfaceInfo(config, surface, modSurfaceInfo)
 
     modSurfaceInfo.firstResource = {}
 
-    for k,v in pairs(config.ensureResources) do
+    local ensuredNames = {}
+    for k, _ in pairs(config.ensureResources) do
+        table.insert(ensuredNames, k)
+    end
+    table.sort(ensuredNames)
+    for _, k in ipairs(ensuredNames) do
+        local v = config.ensureResources[k]
         ensureResource(config, surface, modSurfaceInfo, chunks, v.maxY, v.fallbackY, k)
     end
 
@@ -276,7 +296,7 @@ local function initModSurfaceInfo(config, surface, modSurfaceInfo)
 end
 
 local function generateFish(config, surface, chunkPosition, rng)
-    if rng then
+    if config.hasWaterFeatures and rng and config.fishList and #config.fishList > 0 then
         for i = 0, config.fishPerChunk do
             local fishName = config.fishList[Cmwc.randRange(rng, 1, #(config.fishList))]
             local tileX = chunkPosition.x + Cmwc.randRange(rng, 1, 31)
@@ -352,9 +372,8 @@ function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosit
         if resourceName == "water_" then
             local updatedTiles = {}
 
-            for tileX = chunkPosition.x, chunkPosition.x+32 do
-                for tileY = chunkPosition.y, chunkPosition.y+32 do
-                    local tile = surface.get_tile(tileX, tileY)
+            for tileX = chunkPosition.x, chunkPosition.x+31 do
+                for tileY = chunkPosition.y, chunkPosition.y+31 do
                     local replacement = config.waterTile
                     if replacement then
                         table.insert(updatedTiles, {name = replacement, position = {tileX, tileY}})
@@ -362,24 +381,26 @@ function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosit
                 end
             end
 
-            surface.set_tiles(updatedTiles)
+            surface.set_tiles(updatedTiles, true, true, true, false)
 
-            -- the mangroves
-            for tileY = chunkPosition.y, chunkPosition.y+31 do
-                for tileX = chunkPosition.x, chunkPosition.x+31 do
-                    local randMangrove = Cmwc.randFraction(resource.rng)
-                    if randMangrove <= config.mangroveDensity then
-                        if config.mangroveGreenRawRatio == 1 or randMangrove <= (config.mangroveDensity * config.mangroveGreenRawRatio) then
-                            surface.create_entity{name="mangrove-avicennia", position={tileX,tileY}}
-                        else
-                            surface.create_entity{name="mangrove-bruguiera", position={tileX,tileY}}
+            if config.hasWaterFeatures then
+                -- the mangroves
+                for tileY = chunkPosition.y, chunkPosition.y+31 do
+                    for tileX = chunkPosition.x, chunkPosition.x+31 do
+                        local randMangrove = Cmwc.randFraction(resource.rng)
+                        if randMangrove <= config.mangroveDensity then
+                            if config.mangroveGreenRawRatio == 1 or randMangrove <= (config.mangroveDensity * config.mangroveGreenRawRatio) then
+                                surface.create_entity{name="mangrove-avicennia", position={tileX,tileY}}
+                            else
+                                surface.create_entity{name="mangrove-bruguiera", position={tileX,tileY}}
+                            end
                         end
                     end
                 end
-            end
 
-            -- and the fish
-            generateFish(config, surface, chunkPosition, resource.rng)
+                -- and the fish
+                generateFish(config, surface, chunkPosition, resource.rng)
+            end
             return
         end
 
@@ -519,22 +540,62 @@ function generateMangroves(modSurfaceInfo, surface, chunkTilePosition, rng, conf
     end
 end
 
+local function ensureTerraformingForces(config)
+    if not config.terraformingPrototypesEnabled then
+        return
+    end
+
+    if not game.forces["maze-terraforming-targets"] then
+        game.create_force("maze-terraforming-targets")
+    end
+    if not game.forces["maze-terraforming-artillery"] then
+        game.create_force("maze-terraforming-artillery")
+    end
+
+    game.forces["player"].set_friend("maze-terraforming-targets", true)
+    game.forces["maze-terraforming-targets"].set_friend("player", true)
+
+    game.forces["player"].set_friend("maze-terraforming-artillery", true)
+    game.forces["maze-terraforming-artillery"].set_friend("player", true)
+
+    game.forces["maze-terraforming-targets"].set_cease_fire("enemy", true)
+    game.forces["enemy"].set_cease_fire("maze-terraforming-targets", true)
+
+    game.forces["maze-terraforming-artillery"].set_cease_fire("maze-terraforming-targets", false)
+end
+
+local function ensureSurfaceInitialized(surface)
+    if not isRibbonMazeSurface(surface) then
+        return nil, nil
+    end
+
+    local config = ribbonMazeSurfaceConfig(surface)
+    ensureTerraformingForces(config)
+
+    storage.modSurfaceInfo = storage.modSurfaceInfo or {}
+    local modSurfaceInfo = storage.modSurfaceInfo[surface.name]
+    if not modSurfaceInfo then
+        modSurfaceInfo = {}
+        storage.modSurfaceInfo[surface.name] = modSurfaceInfo
+    end
+
+    initModSurfaceInfo(config, surface, modSurfaceInfo)
+    return modSurfaceInfo, config
+end
+
 function ribbonMazeChunkGeneratedEventHandler(event)
 
-    local config = ribbonMazeConfig()
-
     local surface = event.surface
-    local modSurfaceInfo = storage.modSurfaceInfo[surface.name]
-    -- if modSurfaceInfo is absent, this isn't a surface we are managing
+    local modSurfaceInfo, config = ensureSurfaceInitialized(surface)
+    -- if modSurfaceInfo is absent, this isn't a planet surface we are managing (e.g. space platform)
     if not modSurfaceInfo then
         return
     end
-    initModSurfaceInfo(config, surface, modSurfaceInfo)
 
     local chunkArea = event.area
     local chunkTilePosition = chunkArea.left_top
 
-    -- remove default generated resources
+    -- remove default generated resources controlled by Ribbon Maze on this planet
     local resourcesToRemove = surface.find_entities_filtered{type="resource", area=chunkArea}
     for _, v in pairs(resourcesToRemove) do
         if config.resources[v.name] then
@@ -555,14 +616,14 @@ function ribbonMazeChunkGeneratedEventHandler(event)
                 table.insert(updatedTiles, {name = "out-of-map", position = {tileX, tileY}})
             end
         end
-        surface.set_tiles(updatedTiles)
+        surface.set_tiles(updatedTiles, true, true, true, false)
         return
     end
 
     local inClearMazeArea = isInClearMazeArea(config, modSurfaceInfo, x, y)
     local isWaterRow = y < 1
 
-    if isWaterRow then
+    if isWaterRow and config.hasWaterFeatures then
         -- generate fish in the first row
         generateFish(config, surface, chunkTilePosition, modSurfaceInfo.firstMazeRowMangroveRng[x])
     end
@@ -581,9 +642,10 @@ function ribbonMazeChunkGeneratedEventHandler(event)
                 table.insert(updatedTiles, {name = tileName, position = {tileX, tileY}})
             end
         end
-        surface.set_tiles(updatedTiles)
+        surface.set_tiles(updatedTiles, true, true, true, false)
 
         if tileName == config.waterTile and
+                config.hasWaterFeatures and
                 isFirstMazeWaterRowEdge(config, modSurfaceInfo, chunkTilePosition) and
                 config.terraformingPrototypesEnabled and
                 modSurfaceInfo.firstMazeRowMangroveRng[x] then
@@ -591,7 +653,7 @@ function ribbonMazeChunkGeneratedEventHandler(event)
         elseif tileName == config.mazeWallTile then
             for tileX = chunkTilePosition.x+1, chunkTilePosition.x+29,4 do
                 for tileY = chunkTilePosition.y+1, chunkTilePosition.y+29,4 do
-                    local target = surface.create_entity{name="maze-terraforming-target", position={tileX,tileY}, force="maze-terraforming-targets"}
+                    surface.create_entity{name="maze-terraforming-target", position={tileX,tileY}, force="maze-terraforming-targets"}
                 end
             end
         end
@@ -608,12 +670,14 @@ function ribbonMazeChunkGeneratedEventHandler(event)
             if replacement then
                 table.insert(updatedTiles, {name = replacement, position = {tileX, tileY}})
             elseif tile.name == 'out-of-map' then
-                table.insert(updatedTiles, {name = "red-desert-0", position = {tileX, tileY}})
+                table.insert(updatedTiles, {name = config.fallbackLandTile, position = {tileX, tileY}})
             end
         end
     end
 
-    surface.set_tiles(updatedTiles)
+    if #updatedTiles > 0 then
+        surface.set_tiles(updatedTiles, true, true, true, false)
+    end
 
     if inClearMazeArea then
         return
@@ -624,16 +688,13 @@ end
 
 function ribbonMazePlayerCreatedEventHander(event)
 
-    local config = ribbonMazeConfig()
-
     local player = game.players[event.player_index]
     local surface = player.surface
-    local modSurfaceInfo = storage.modSurfaceInfo[surface.name]
-    -- if modSurfaceInfo is absent, this isn't a surface we are managing
+    local modSurfaceInfo, config = ensureSurfaceInitialized(surface)
+    -- if modSurfaceInfo is absent, this isn't a planet surface we are managing
     if not modSurfaceInfo then
         return
     end
-    initModSurfaceInfo(config, surface, modSurfaceInfo)
 
     if config.clearMazeStartChunks <= 0 then
 
@@ -656,20 +717,13 @@ function ribbonMazePlayerCreatedEventHander(event)
 end
 
 local function resourceScanning(research, resourceName)
-    local config = ribbonMazeConfig()
-    local maxY
-    if config.ensureResources[resourceName] then
-        maxY = config.ensureResources[resourceName].maxY
-    else
-        maxY = 32
-    end
-
     local force = research.force
-    for _,surfaceName in pairs(config.modSurfaces) do
+    for surfaceName, modSurfaceInfo in pairs(storage.modSurfaceInfo or {}) do
         local surface = game.surfaces[surfaceName]
-        if surface then
-            local modSurfaceInfo = storage.modSurfaceInfo[surfaceName]
-            if modSurfaceInfo then
+        if surface and surface.valid and modSurfaceInfo.initComplete then
+            local config = ribbonMazeSurfaceConfig(surface)
+            if config.resources[resourceName] then
+                local maxY = (config.ensureResources[resourceName] and config.ensureResources[resourceName].maxY) or 32
                 for findY = 1, maxY, 2 do
                     for findX = 1, modSurfaceInfo.maze.numColumns, 2 do
                         local coordinates = {x=findX, y=findY}
@@ -716,47 +770,48 @@ local function chartedChunk(surface, chunk, playerForces)
 end
 
 function regenerateMaze(commandInfo)
-    local config = ribbonMazeConfig()
     local playerForces = findPlayerForces()
-    for _, surfaceName in pairs(config.modSurfaces) do
-        local modSurfaceInfo = storage.modSurfaceInfo[surfaceName]
+    for surfaceName, modSurfaceInfo in pairs(storage.modSurfaceInfo or {}) do
         local surface = game.surfaces[surfaceName]
-        modSurfaceInfo.masterRng = Cmwc.withSeed(Cmwc.randUint32(modSurfaceInfo.masterRng) + surface.map_gen_settings.seed)
-        modSurfaceInfo.terraformingMangroveRng = Cmwc.deriveNew(modSurfaceInfo.masterRng)
-        modSurfaceInfo.resourceGridRng = Cmwc.deriveNew(modSurfaceInfo.masterRng)
-        modSurfaceInfo.maze.rng = Cmwc.deriveNew(modSurfaceInfo.masterRng)
+        if surface and surface.valid and modSurfaceInfo.initComplete then
+            local config = ribbonMazeSurfaceConfig(surface)
+            modSurfaceInfo.masterRng = Cmwc.withSeed(Cmwc.randUint32(modSurfaceInfo.masterRng) + surface.map_gen_settings.seed)
+            modSurfaceInfo.terraformingMangroveRng = Cmwc.deriveNew(modSurfaceInfo.masterRng)
+            modSurfaceInfo.resourceGridRng = Cmwc.deriveNew(modSurfaceInfo.masterRng)
+            modSurfaceInfo.maze.rng = Cmwc.deriveNew(modSurfaceInfo.masterRng)
 
-        local oldHeight = modSurfaceInfo.maze.heightSoFar
-        local newHeight = oldHeight
-        for row = oldHeight,1,-1 do
+            local oldHeight = modSurfaceInfo.maze.heightSoFar
+            local newHeight = oldHeight
+            for row = oldHeight,1,-1 do
 
-            local unchartedRow = true
-            for column = 1, (modSurfaceInfo.maze.numColumns) do
-                local chunkXY = calculateChunkPositionFromMazeCoordinates(config, modSurfaceInfo, {x=column, y=row})
-                local chunkPos = {x = math.floor(chunkXY.x / 32), y = math.floor(chunkXY.y / 32)}
-
-                if chartedChunk(surface, chunkPos, playerForces) then
-                    unchartedRow = false
-                    break
-                end
-            end
-
-            if unchartedRow then
-                newHeight = row - 1
-            end
-        end
-        newHeight = math.floor(newHeight / 2) * 2
-
-        if newHeight < oldHeight then
-            game.print("regenerating rows from " .. newHeight .. " to " .. oldHeight)
-
-            Maze.shrink(modSurfaceInfo.maze, newHeight)
-
-            for row = newHeight,oldHeight do
-                for column = 0, (modSurfaceInfo.maze.numColumns + 1) do
+                local unchartedRow = true
+                for column = 1, (modSurfaceInfo.maze.numColumns) do
                     local chunkXY = calculateChunkPositionFromMazeCoordinates(config, modSurfaceInfo, {x=column, y=row})
                     local chunkPos = {x = math.floor(chunkXY.x / 32), y = math.floor(chunkXY.y / 32)}
-                    surface.delete_chunk(chunkPos)
+
+                    if chartedChunk(surface, chunkPos, playerForces) then
+                        unchartedRow = false
+                        break
+                    end
+                end
+
+                if unchartedRow then
+                    newHeight = row - 1
+                end
+            end
+            newHeight = math.floor(newHeight / 2) * 2
+
+            if newHeight < oldHeight then
+                game.print("regenerating rows from " .. newHeight .. " to " .. oldHeight)
+
+                Maze.shrink(modSurfaceInfo.maze, newHeight)
+
+                for row = newHeight,oldHeight do
+                    for column = 0, (modSurfaceInfo.maze.numColumns + 1) do
+                        local chunkXY = calculateChunkPositionFromMazeCoordinates(config, modSurfaceInfo, {x=column, y=row})
+                        local chunkPos = {x = math.floor(chunkXY.x / 32), y = math.floor(chunkXY.y / 32)}
+                        surface.delete_chunk(chunkPos)
+                    end
                 end
             end
         end
@@ -774,69 +829,19 @@ function unchart(commandInfo)
     end
 end
 
-function ribbonMazeInitHandler()
+function ribbonMazeInitHandler(event)
+    local baseConfig = ribbonMazeConfig()
+    ensureTerraformingForces(baseConfig)
 
-    local config = storage["ribbonMazeConfig"]
-    if(not config) then 
-        config = ribbonMazeConfig()
-    end
-
-    if not config then
-        error('createRibbonMazeConfig() returned nil')
-    end
-
-    if config.terraformingPrototypesEnabled then
-        local maze_terraforming_targets_exists = false
-        local maze_terraforming_artillery_exists = false
-        for _, f in pairs(game.forces) do
-            if (f.name == "maze-terraforming-targets") then
-                maze_terraforming_targets_exists   = true
-            end
-            if (f.name == "maze-terraforming-artillery") then
-                maze_terraforming_artillery_exists = true
-            end
-        end
-        
-        -- when loading an map from 0.17, don't create forces again
-        if (not maze_terraforming_targets_exists and not maze_terraforming_artillery_exists) then
-            game.create_force("maze-terraforming-targets")
-            game.create_force("maze-terraforming-artillery")
-
-            game.forces["player"].set_friend("maze-terraforming-targets", true)
-            game.forces["maze-terraforming-targets"].set_friend("player", true)
-
-            game.forces["player"].set_friend("maze-terraforming-artillery", true)
-            game.forces["maze-terraforming-artillery"].set_friend("player", true)
-
-            game.forces["maze-terraforming-targets"].set_cease_fire("enemy", true)
-            game.forces["enemy"].set_cease_fire("maze-terraforming-targets", true)
-
-            game.forces["maze-terraforming-artillery"].set_cease_fire("maze-terraforming-targets", false)
-        end
-    end
-
-    storage.modSurfaceInfo = storage.modSurfaceInfo or {}
-    -- storage.modSurfaceInfo[config.modSurfaces[1]] = {}
-    local surface_name = config.modSurfaces[1] -- Standard fallback (Nauvis)
-    
     if event and event.surface_index then
         local surface = game.surfaces[event.surface_index]
         if surface then
-            surface_name = surface.name
+            ensureSurfaceInitialized(surface)
         end
+        return
     end
 
-    -- Initialiser overflatens data hvis den ikke finnes fra før
-    if not storage.modSurfaceInfo[surface_name] then
-        local surface_index = event and event.surface_index or game.surfaces["nauvis"].index
-
-        -- 2. Hent seed basert på den indeksen
-        local surface_seed = game.surfaces[surface_index].map_gen_settings.seed
-
-        -- 3. Opprett RNG-generatoren med det trygge frøet
-        storage.modSurfaceInfo[surface_name] = {
-            terraformingMangroveRng = Cmwc.withSeed(surface_seed) 
-        }
-        game.print("Ribbon Maze data opprettet for overflate: " .. surface_name)
+    for _, surface in pairs(game.surfaces) do
+        ensureSurfaceInitialized(surface)
     end
 end

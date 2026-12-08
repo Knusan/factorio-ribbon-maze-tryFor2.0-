@@ -23,7 +23,7 @@
 data:extend {{
     type = "recipe",
     name = "in-vessel-composting",
-    category = "chemistry",
+    categories = {"chemistry"},
     energy_required = 60,
     enabled = false,
     always_show_made_in = true,

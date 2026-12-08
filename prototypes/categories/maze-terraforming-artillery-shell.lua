@@ -23,8 +23,7 @@
 
 data:extend{
     {
-        type="ammo-category",
-        ammo_category = "maze-terraforming-artillery-shell",
+        type = "ammo-category",
         name = "maze-terraforming-artillery-shell"
     }
 }

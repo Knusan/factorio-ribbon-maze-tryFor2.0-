@@ -21,11 +21,10 @@
 --]]
 
 local function fixes_0_6_7()
-    local config = ribbonMazeConfig()
-
     for _,surface in pairs(game.surfaces) do
-        local modSurfaceInfo = storage.modSurfaceInfo[surface.name]
-        if modSurfaceInfo then
+        local modSurfaceInfo = storage.modSurfaceInfo and storage.modSurfaceInfo[surface.name]
+        if modSurfaceInfo and modSurfaceInfo.initComplete then
+            local config = ribbonMazeSurfaceConfig(surface)
             for chunkPosition in surface.get_chunks() do
                 local chunkTilePosition = {x = chunkPosition.x*32, y=chunkPosition.y*32}
 
