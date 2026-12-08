@@ -460,8 +460,8 @@ function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosit
             alignment = config.resourceAlignments[resourceName]
             minimumAmount = (resourcePrototype and resourcePrototype.minimum_resource_amount) or 100
 
-            -- On ocean planets like Aquilo, give each resource dead end a solid island while keeping ocean at the rim
-            if config.preserveCorridorOcean then
+            -- On ocean planets (Aquilo, Fulgora), give each resource dead end a solid buildable island
+            if config.ensureSolidDeadEnd then
                 ensureSolidPatch(config, surface, chunkPosition, 2)
             end
 
@@ -776,20 +776,26 @@ function ribbonMazeChunkGeneratedEventHandler(event)
     local maxX = chunkTilePosition.x + 31
     local minY = chunkTilePosition.y
     local maxY = chunkTilePosition.y + 31
-    local overlapsLandingZone = maxX >= -12 and minX <= 12 and maxY >= -12 and minY <= 12
+    local landingRadius = 8
+    local landingRadiusSq = landingRadius * landingRadius
+    local overlapsLandingZone = maxX >= -landingRadius and minX <= landingRadius and maxY >= -landingRadius and minY <= landingRadius
+    local firstScrap = modSurfaceInfo.firstResource and modSurfaceInfo.firstResource["scrap"]
+    local shallowEarlyFulgoraOil = (surface.name == "fulgora") and (y <= (((firstScrap and firstScrap.y) or 5) + 2))
 
     for tileX = minX, maxX do
         for tileY = minY, maxY do
             local tile = surface.get_tile(tileX, tileY)
             local replacement = config.waterTileReplacement[tile.name]
-            local inLandingZone = overlapsLandingZone and tileX >= -12 and tileX <= 12 and tileY >= -12 and tileY <= 12
-            if replacement then
+            if not replacement and shallowEarlyFulgoraOil and (tile.name == "oil-ocean-deep" or tile.name == "oil-ocean-deep-2") then
+                replacement = config.waterTile
+            end
+            local inLandingZone = overlapsLandingZone and (tileX * tileX + tileY * tileY) <= landingRadiusSq
+            local effectiveTile = replacement or tile.name
+            if effectiveTile == 'out-of-map' or (inLandingZone and isTileUnbuildable(effectiveTile)) then
+                -- Guarantee a compact buildable landing pad around {0, 0} without inflating natural starting islands
+                table.insert(updatedTiles, {name = config.fallbackLandTile, position = {tileX, tileY}})
+            elseif replacement then
                 table.insert(updatedTiles, {name = replacement, position = {tileX, tileY}})
-            elseif tile.name == 'out-of-map' then
-                table.insert(updatedTiles, {name = config.fallbackLandTile, position = {tileX, tileY}})
-            elseif (inLandingZone or (config.preserveCorridorOcean and inClearMazeArea)) and isTileUnbuildable(tile.name) then
-                -- Guarantee solid buildable ground around the Space Age cargo pod landing pad (and Aquilo start area)
-                table.insert(updatedTiles, {name = config.fallbackLandTile, position = {tileX, tileY}})
             end
         end
     end
@@ -805,7 +811,7 @@ function ribbonMazeChunkGeneratedEventHandler(event)
             end
         end
     elseif overlapsLandingZone then
-        for _, cliff in pairs(surface.find_entities_filtered{type = "cliff", area = {{-12, -12}, {12, 12}}}) do
+        for _, cliff in pairs(surface.find_entities_filtered{type = "cliff", area = {{-landingRadius, -landingRadius}, {landingRadius, landingRadius}}}) do
             if cliff.valid then
                 cliff.destroy()
             end

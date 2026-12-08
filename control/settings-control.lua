@@ -274,7 +274,7 @@ local PREFERRED_LAND_TILES = {
     nauvis = "red-desert-0",
     vulcanus = "volcanic-ash-dark",
     gleba = "midland-turquoise-bark",
-    fulgora = "fulgoran-sand",
+    fulgora = "fulgoran-rock",
     aquilo = "snow-flat",
 }
 
@@ -398,8 +398,10 @@ local function detectSurfaceTiles(surface, mazeWallTile)
     end
     local terraformingTile = waterTile
 
-    -- Aquilo keeps its ammoniacal ocean in corridors so ice-platform building and ammonia pumping stay intact
-    local preserveCorridorOcean = (surfaceName == "aquilo")
+    -- Aquilo and Fulgora keep their natural ocean tiles in corridors (Fulgora still flattens deep oil near start
+    -- so the first scrap is reachable by elevated rail).
+    local preserveCorridorOcean = (surfaceName == "aquilo" or surfaceName == "fulgora")
+    local ensureSolidDeadEnd = preserveCorridorOcean
 
     -- Replace impassable or unbuildable liquid tiles inside corridors with walkable native ground
     local waterTileReplacement = {}
@@ -435,7 +437,7 @@ local function detectSurfaceTiles(surface, mazeWallTile)
             mgs ~= nil and mgs.cliff_settings ~= nil and
             mgs.cliff_settings.name ~= nil and mgs.cliff_settings.name ~= ""
 
-    return waterTile, terraformingTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures, hasLiquidTile, preserveCorridorOcean, clearCorridorCliffs
+    return waterTile, terraformingTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures, hasLiquidTile, ensureSolidDeadEnd, clearCorridorCliffs
 end
 
 local function collectSurfaceResourceNames(surface, settingsGlobal)
@@ -531,7 +533,7 @@ function createSurfaceMazeConfig(baseConfig, surface)
         candidateSet[name] = true
     end
 
-    local waterTile, terraformingTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures, hasLiquidTile, preserveCorridorOcean, clearCorridorCliffs = detectSurfaceTiles(surface, baseConfig.mazeWallTile)
+    local waterTile, terraformingTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures, hasLiquidTile, ensureSolidDeadEnd, clearCorridorCliffs = detectSurfaceTiles(surface, baseConfig.mazeWallTile)
 
     local resourceMatrix = {
         [2] = {},
@@ -745,7 +747,7 @@ function createSurfaceMazeConfig(baseConfig, surface)
     surfaceConfig.waterTileReplacement = waterTileReplacement
     surfaceConfig.hasWaterFeatures = hasWaterFeatures
     surfaceConfig.hasLiquidTile = hasLiquidTile
-    surfaceConfig.preserveCorridorOcean = preserveCorridorOcean
+    surfaceConfig.ensureSolidDeadEnd = ensureSolidDeadEnd
     surfaceConfig.clearCorridorCliffs = clearCorridorCliffs
     surfaceConfig.allowMixed = allowMixed
     surfaceConfig.specialDeadEnds = specialDeadEnds
