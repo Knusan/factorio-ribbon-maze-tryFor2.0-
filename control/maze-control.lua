@@ -130,8 +130,11 @@ local function calculateResource(config, surface, modSurfaceInfo, x, y)
         return
     end
 
-    -- Keep tungsten out of Vulcanus's safe zone so it always requires defeating the first demolisher
-    if config.vulcanusSafeMaxY and y <= config.vulcanusSafeMaxY and choice == "tungsten-ore" then
+    -- Keep tungsten out of Vulcanus's safe starting zone so it always requires defeating the first demolisher
+    local isVulcanusSafeCell = modSurfaceInfo.vulcanusTerritoryGrid and
+        modSurfaceInfo.vulcanusTerritoryGrid[y] and
+        modSurfaceInfo.vulcanusTerritoryGrid[y][x] == 0
+    if isVulcanusSafeCell and choice == "tungsten-ore" then
         local safeChoices = {}
         for _, name in ipairs({"calcite", "coal", "sulfuric-acid-geyser"}) do
             if config.resources[name] then
@@ -190,65 +193,352 @@ local function isClaimedFirstResource(modSurfaceInfo, x, y)
     return false
 end
 
-local function findReachableDeadEnds(config, surface, modSurfaceInfo, minY, maxY)
+local function mazeCellToChunkPositions(config, modSurfaceInfo, x, y)
+    local base = calculateChunkPositionFromMazeCoordinates(config, modSurfaceInfo, {x = x, y = y})
+    local chunksPerSide = math.max(1, math.floor(config.mazeBlockSize / 32))
+    local baseCx = math.floor(base.x / 32)
+    local baseCy = math.floor(base.y / 32)
+    local result = {}
+    for dx = 0, chunksPerSide - 1 do
+        for dy = 0, chunksPerSide - 1 do
+            table.insert(result, {x = baseCx + dx, y = baseCy + dy})
+        end
+    end
+    return result
+end
+
+local function mazeCellCenter(config, modSurfaceInfo, x, y)
+    local base = calculateChunkPositionFromMazeCoordinates(config, modSurfaceInfo, {x = x, y = y})
+    local half = config.mazeBlockSize / 2
+    return {x = base.x + half, y = base.y + half}
+end
+
+local function vulcanusTargetTerritoryCells(config)
+    local scale = math.max(1, config.mazeBlockSize / 32)
+    return math.max(4, math.floor(16 / (scale * scale)))
+end
+
+local function growMazeTerritoryCells(config, modSurfaceInfo, startX, startY, targetCells, assignedGrid)
     local maze = modSurfaceInfo.maze
-    local start = modSurfaceInfo.mazeStartCoordinates
     local visited = {}
-    local queue = {{x = start.x, y = start.y}}
-    visited[start.y .. "," .. start.x] = true
-    local deadEnds = {}
+    local cells = {{x = startX, y = startY}}
+    visited[startY .. "," .. startX] = true
     local head = 1
 
-    while head <= #queue do
-        local curr = queue[head]
+    while head <= #cells and #cells < targetCells do
+        local curr = cells[head]
         head = head + 1
 
-        if curr.y >= minY and curr.y <= maxY and curr.x % 2 == 1 and curr.y % 2 == 1 then
-            local resource = resourceAt(config, surface, modSurfaceInfo, curr)
-            if resource and resource.resourceName then
-                table.insert(deadEnds, {x = curr.x, y = curr.y, resource = resource})
+        for _, d in ipairs({{0, 1}, {1, 0}, {0, -1}, {-1, 0}}) do
+            if #cells >= targetCells then
+                break
             end
-        end
-
-        for _, d in ipairs({{0, 1}, {0, -1}, {1, 0}, {-1, 0}}) do
             local nx = curr.x + d[1]
             local ny = curr.y + d[2]
-            if nx >= 1 and nx <= maze.numColumns and ny >= 1 and ny <= maxY then
+            if nx >= 1 and nx <= maze.numColumns and ny >= 1 then
                 local key = ny .. "," .. nx
-                if not visited[key] and (isInClearMazeArea(config, modSurfaceInfo, nx, ny) or not Maze.wallTileAt(maze, nx, ny)) then
+                if not visited[key] and
+                        not (assignedGrid[ny] and assignedGrid[ny][nx]) and
+                        not isInClearMazeArea(config, modSurfaceInfo, nx, ny) and
+                        not Maze.wallTileAt(maze, nx, ny) then
                     visited[key] = true
-                    table.insert(queue, {x = nx, y = ny})
+                    table.insert(cells, {x = nx, y = ny})
                 end
             end
         end
     end
 
-    return deadEnds
+    return cells
 end
 
-local function ensureResource(config, surface, modSurfaceInfo, chunksX, chunksY, fallbackY, desiredResource, minY, pathMaxY)
-    if pathMaxY then
-        local deadEnds = findReachableDeadEnds(config, surface, modSurfaceInfo, minY or 1, math.min(chunksY, pathMaxY))
-        for _, entry in ipairs(deadEnds) do
-            if entry.resource.resourceName == desiredResource and not isClaimedFirstResource(modSurfaceInfo, entry.x, entry.y) then
-                modSurfaceInfo.firstResource[desiredResource] = {x = entry.x, y = entry.y}
-                return
-            end
-        end
-        for _, entry in ipairs(deadEnds) do
-            if not isClaimedFirstResource(modSurfaceInfo, entry.x, entry.y) then
-                modSurfaceInfo.firstResource[desiredResource] = {x = entry.x, y = entry.y}
-                entry.resource.resourceName = desiredResource
-                return
+local function buildCorridorPatrolPath(config, modSurfaceInfo, cells, startCell)
+    local cellSet = {}
+    for _, c in ipairs(cells) do
+        cellSet[c.y .. "," .. c.x] = true
+    end
+    local start = startCell or cells[1]
+    local visited = {}
+    local path = {}
+
+    local function dfs(cx, cy)
+        visited[cy .. "," .. cx] = true
+        table.insert(path, mazeCellCenter(config, modSurfaceInfo, cx, cy))
+        for _, d in ipairs({{0, 1}, {1, 0}, {0, -1}, {-1, 0}}) do
+            local nx, ny = cx + d[1], cy + d[2]
+            local key = ny .. "," .. nx
+            if cellSet[key] and not visited[key] then
+                dfs(nx, ny)
+                table.insert(path, mazeCellCenter(config, modSurfaceInfo, cx, cy))
             end
         end
     end
 
-    local startY = minY or 1
-    if startY % 2 == 0 then
-        startY = startY + 1
+    dfs(start.x, start.y)
+    if #path > 1 then
+        table.remove(path)
     end
-    for findY = startY, chunksY, 2 do
+    return path
+end
+
+local function pickDemolisherName(pos)
+    local dist = math.sqrt(pos.x * pos.x + pos.y * pos.y)
+    local tier = math.floor(math.max(0, dist - 256) / (18 * 32) - 0.25)
+    local units = {"small-demolisher", "medium-demolisher", "big-demolisher"}
+    local name = units[math.max(1, math.min(#units, tier + 1))]
+    return prototypes.entity[name] and name or nil
+end
+
+local function instantiateVulcanusTerritory(config, surface, modSurfaceInfo, cells, startCell)
+    local chunks = {}
+    for _, c in ipairs(cells) do
+        for _, chunkPos in ipairs(mazeCellToChunkPositions(config, modSurfaceInfo, c.x, c.y)) do
+            table.insert(chunks, chunkPos)
+        end
+    end
+    local patrolPath = buildCorridorPatrolPath(config, modSurfaceInfo, cells, startCell)
+    local territory = surface.create_territory{
+        chunks = chunks,
+        patrol_path = patrolPath,
+    }
+    if territory and territory.valid and not surface.map_gen_settings.no_enemies_mode then
+        local unitName = pickDemolisherName(patrolPath[1])
+        if unitName then
+            surface.create_segmented_unit{
+                name = unitName,
+                position = patrolPath[1],
+                territory = territory,
+            }
+        end
+    end
+    return territory
+end
+
+local function planVulcanusZones(config, surface, modSurfaceInfo)
+    if not config.vulcanusMazeTerritories then
+        return
+    end
+
+    local maze = modSurfaceInfo.maze
+    local start = modSurfaceInfo.mazeStartCoordinates
+    local scale = math.max(1, config.mazeBlockSize / 32)
+    local safeTargetCorridors = math.max(8, math.floor(28 / (scale * scale)))
+    local safeMaxCorridors = safeTargetCorridors * 3
+
+    local safeResources = {}
+    for _, name in ipairs({"calcite", "coal", "sulfuric-acid-geyser"}) do
+        if config.resources[name] and config.ensureResources[name] then
+            table.insert(safeResources, name)
+        end
+    end
+
+    modSurfaceInfo.vulcanusTerritoryGrid = modSurfaceInfo.vulcanusTerritoryGrid or {}
+    modSurfaceInfo.vulcanusTerritories = modSurfaceInfo.vulcanusTerritories or {}
+    local grid = modSurfaceInfo.vulcanusTerritoryGrid
+    local territories = modSurfaceInfo.vulcanusTerritories
+
+    -- Grow a compact maze-following safe starting zone (id = 0) radiating from spawn
+    local safeCells = {{x = start.x, y = start.y}}
+    grid[start.y] = grid[start.y] or {}
+    grid[start.y][start.x] = 0
+    local corridorCount = isInClearMazeArea(config, modSurfaceInfo, start.x, start.y) and 0 or 1
+    local safeDeadEndCells = {}
+    local head = 1
+
+    while head <= #safeCells do
+        local curr = safeCells[head]
+        head = head + 1
+
+        if curr.x % 2 == 1 and curr.y % 2 == 1 and
+                not isInClearMazeArea(config, modSurfaceInfo, curr.x, curr.y) and
+                Maze.deadEnd(maze, curr.x, curr.y).corridorLength > 0 then
+            table.insert(safeDeadEndCells, curr)
+        end
+
+        local canExpand = corridorCount < safeTargetCorridors or
+            (#safeDeadEndCells < #safeResources and corridorCount < safeMaxCorridors)
+
+        if canExpand then
+            for _, d in ipairs({{0, 1}, {1, 0}, {-1, 0}, {0, -1}}) do
+                local nx = curr.x + d[1]
+                local ny = curr.y + d[2]
+                if nx >= 1 and nx <= maze.numColumns and ny >= 1 and not (grid[ny] and grid[ny][nx]) then
+                    local inClear = isInClearMazeArea(config, modSurfaceInfo, nx, ny)
+                    if inClear or not Maze.wallTileAt(maze, nx, ny) then
+                        grid[ny] = grid[ny] or {}
+                        grid[ny][nx] = 0
+                        table.insert(safeCells, {x = nx, y = ny})
+                        if not inClear then
+                            corridorCount = corridorCount + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Place calcite, coal, and sulfuric-acid-geyser on reachable dead ends inside the safe starting zone
+    local safeDeadEnds = {}
+    for _, c in ipairs(safeDeadEndCells) do
+        local res = resourceAt(config, surface, modSurfaceInfo, c)
+        if res and res.resourceName then
+            table.insert(safeDeadEnds, {cell = c, resource = res})
+        end
+    end
+    for _, name in ipairs(safeResources) do
+        for _, entry in ipairs(safeDeadEnds) do
+            if entry.resource.resourceName == name and not isClaimedFirstResource(modSurfaceInfo, entry.cell.x, entry.cell.y) then
+                modSurfaceInfo.firstResource[name] = {x = entry.cell.x, y = entry.cell.y}
+                break
+            end
+        end
+    end
+    for _, name in ipairs(safeResources) do
+        if not modSurfaceInfo.firstResource[name] then
+            for _, entry in ipairs(safeDeadEnds) do
+                if not isClaimedFirstResource(modSurfaceInfo, entry.cell.x, entry.cell.y) then
+                    entry.resource.resourceName = name
+                    modSurfaceInfo.firstResource[name] = {x = entry.cell.x, y = entry.cell.y}
+                    break
+                end
+            end
+        end
+    end
+
+    if not config.resources["tungsten-ore"] then
+        return
+    end
+
+    -- Collect corridor entrances directly adjacent to the safe starting zone, closest to spawn first
+    local entries = {}
+    local seenEntry = {}
+    for _, c in ipairs(safeCells) do
+        for _, d in ipairs({{0, 1}, {1, 0}, {-1, 0}, {0, -1}}) do
+            local nx = c.x + d[1]
+            local ny = c.y + d[2]
+            if nx >= 1 and nx <= maze.numColumns and ny >= 1 and
+                    not (grid[ny] and grid[ny][nx]) and
+                    not isInClearMazeArea(config, modSurfaceInfo, nx, ny) and
+                    not Maze.wallTileAt(maze, nx, ny) then
+                local ekey = ny .. "," .. nx
+                if not seenEntry[ekey] then
+                    seenEntry[ekey] = true
+                    table.insert(entries, {x = nx, y = ny})
+                end
+            end
+        end
+    end
+
+    local baseTarget = vulcanusTargetTerritoryCells(config)
+    for _, limit in ipairs({baseTarget, baseTarget * 2}) do
+        for _, entry in ipairs(entries) do
+            local cells = growMazeTerritoryCells(config, modSurfaceInfo, entry.x, entry.y, limit, grid)
+            local existingTungsten
+            local firstUnclaimed
+            for _, c in ipairs(cells) do
+                if c.x % 2 == 1 and c.y % 2 == 1 and not isClaimedFirstResource(modSurfaceInfo, c.x, c.y) then
+                    local res = resourceAt(config, surface, modSurfaceInfo, c)
+                    if res and res.resourceName then
+                        if res.resourceName == "tungsten-ore" and not existingTungsten then
+                            existingTungsten = {cell = c, resource = res}
+                            break
+                        elseif not firstUnclaimed then
+                            firstUnclaimed = {cell = c, resource = res}
+                        end
+                    end
+                end
+            end
+
+            local chosen = existingTungsten or firstUnclaimed
+            if chosen then
+                chosen.resource.resourceName = "tungsten-ore"
+                modSurfaceInfo.firstResource["tungsten-ore"] = {x = chosen.cell.x, y = chosen.cell.y}
+
+                local tid = #territories + 1
+                for _, c in ipairs(cells) do
+                    grid[c.y] = grid[c.y] or {}
+                    grid[c.y][c.x] = tid
+                end
+                territories[tid] = {
+                    cells = cells,
+                    territory = nil,
+                    created = false,
+                }
+                return
+            end
+        end
+    end
+end
+
+local function ensureVulcanusMazeTerritory(config, surface, modSurfaceInfo, x, y)
+    if not config.vulcanusMazeTerritories or y < 1 then
+        return
+    end
+    if not surface.create_territory or not surface.create_segmented_unit then
+        return
+    end
+
+    modSurfaceInfo.vulcanusTerritoryGrid = modSurfaceInfo.vulcanusTerritoryGrid or {}
+    modSurfaceInfo.vulcanusTerritories = modSurfaceInfo.vulcanusTerritories or {}
+    local grid = modSurfaceInfo.vulcanusTerritoryGrid
+    local territories = modSurfaceInfo.vulcanusTerritories
+
+    local existingTid = grid[y] and grid[y][x]
+    if existingTid then
+        local record = territories[existingTid]
+        if record and not record.created then
+            record.territory = instantiateVulcanusTerritory(config, surface, modSurfaceInfo, record.cells, {x = x, y = y})
+            record.created = true
+        end
+        return
+    end
+
+    local targetCells = vulcanusTargetTerritoryCells(config)
+    local minOrphanCells = math.max(2, math.floor(targetCells / 3))
+    local cells = growMazeTerritoryCells(config, modSurfaceInfo, x, y, targetCells, grid)
+
+    -- Merge tiny leftover dead-end pockets into an adjacent existing corridor territory
+    if #cells < minOrphanCells then
+        local maze = modSurfaceInfo.maze
+        for _, c in ipairs(cells) do
+            for _, d in ipairs({{0, 1}, {1, 0}, {0, -1}, {-1, 0}}) do
+                local nx, ny = c.x + d[1], c.y + d[2]
+                if nx >= 1 and nx <= maze.numColumns and ny >= 1 then
+                    local adjTid = grid[ny] and grid[ny][nx]
+                    local adjRecord = adjTid and territories[adjTid]
+                    if adjRecord and adjRecord.created and adjRecord.territory and adjRecord.territory.valid then
+                        local newChunks = {}
+                        for _, oc in ipairs(cells) do
+                            grid[oc.y] = grid[oc.y] or {}
+                            grid[oc.y][oc.x] = adjTid
+                            table.insert(adjRecord.cells, oc)
+                            for _, chunkPos in ipairs(mazeCellToChunkPositions(config, modSurfaceInfo, oc.x, oc.y)) do
+                                table.insert(newChunks, chunkPos)
+                            end
+                        end
+                        surface.set_territory_for_chunks(newChunks, adjRecord.territory)
+                        adjRecord.territory.set_patrol_path(buildCorridorPatrolPath(config, modSurfaceInfo, adjRecord.cells, adjRecord.cells[1]))
+                        return
+                    end
+                end
+            end
+        end
+    end
+
+    local tid = #territories + 1
+    for _, c in ipairs(cells) do
+        grid[c.y] = grid[c.y] or {}
+        grid[c.y][c.x] = tid
+    end
+    local territory = instantiateVulcanusTerritory(config, surface, modSurfaceInfo, cells, {x = x, y = y})
+    territories[tid] = {
+        cells = cells,
+        territory = territory,
+        created = true,
+    }
+end
+
+local function ensureResource(config, surface, modSurfaceInfo, chunksX, chunksY, fallbackY, desiredResource)
+    for findY = 1, chunksY, 2 do
         for findX = 1, chunksX, 2 do
             local resource = resourceAt(config, surface, modSurfaceInfo, {x=findX, y=findY})
             if resource and resource.resourceName == desiredResource then
@@ -259,10 +549,7 @@ local function ensureResource(config, surface, modSurfaceInfo, chunksX, chunksY,
     end
 
     -- Couldn't find resource near enough, so replace an unclaimed resource from fallbackY onwards
-    local startFallbackY = math.max(fallbackY, startY)
-    if startFallbackY % 2 == 0 then
-        startFallbackY = startFallbackY + 1
-    end
+    local startFallbackY = fallbackY % 2 == 0 and (fallbackY + 1) or fallbackY
     for findY = startFallbackY, chunksY, 2 do
         for findX = 1, chunksX, 2 do
             if not isClaimedFirstResource(modSurfaceInfo, findX, findY) then
@@ -356,14 +643,18 @@ local function initModSurfaceInfo(config, surface, modSurfaceInfo)
 
     modSurfaceInfo.firstResource = {}
 
+    planVulcanusZones(config, surface, modSurfaceInfo)
+
     local ensuredNames = {}
     for k, _ in pairs(config.ensureResources) do
         table.insert(ensuredNames, k)
     end
     table.sort(ensuredNames)
     for _, k in ipairs(ensuredNames) do
-        local v = config.ensureResources[k]
-        ensureResource(config, surface, modSurfaceInfo, chunks, v.maxY, v.fallbackY, k, v.minY, v.pathMaxY)
+        if not modSurfaceInfo.firstResource[k] then
+            local v = config.ensureResources[k]
+            ensureResource(config, surface, modSurfaceInfo, chunks, v.maxY, v.fallbackY, k)
+        end
     end
 
     modSurfaceInfo.initComplete = true
@@ -907,6 +1198,7 @@ function ribbonMazeChunkGeneratedEventHandler(event)
         return
     end
 
+    ensureVulcanusMazeTerritory(config, surface, modSurfaceInfo, x, y)
     ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkTilePosition, mazePosition)
 end
 
@@ -1029,6 +1321,12 @@ function regenerateMaze(commandInfo)
                 game.print("regenerating rows from " .. newHeight .. " to " .. oldHeight)
 
                 Maze.shrink(modSurfaceInfo.maze, newHeight)
+
+                if modSurfaceInfo.vulcanusTerritoryGrid then
+                    for row = newHeight, oldHeight do
+                        modSurfaceInfo.vulcanusTerritoryGrid[row] = nil
+                    end
+                end
 
                 for row = newHeight,oldHeight do
                     for column = 0, (modSurfaceInfo.maze.numColumns + 1) do

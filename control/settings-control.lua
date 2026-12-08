@@ -741,22 +741,8 @@ function createSurfaceMazeConfig(baseConfig, surface)
     end
 
     if surface.name == "vulcanus" then
-        surfaceConfig.clearMazeStartChunks = math.max(baseConfig.clearMazeStartChunks, baseConfig.mazeBlockSize <= 32 and 3 or 2)
-        -- Matches data-updates.lua demolisher bands: safe y >= -352, first worm band -672 <= y < -352
-        surfaceConfig.vulcanusSafeMaxY = math.floor(1 + 352 / baseConfig.mazeBlockSize)
-        surfaceConfig.vulcanusFirstWormMaxY = math.floor(1 + 672 / baseConfig.mazeBlockSize)
-        for name, spec in pairs(ensureResources) do
-            if name == "tungsten-ore" then
-                spec.minY = surfaceConfig.vulcanusSafeMaxY + 1
-                spec.maxY = surfaceConfig.vulcanusFirstWormMaxY
-                spec.pathMaxY = surfaceConfig.vulcanusFirstWormMaxY
-                spec.fallbackY = surfaceConfig.vulcanusSafeMaxY + 1
-            else
-                spec.minY = 1
-                spec.maxY = surfaceConfig.vulcanusSafeMaxY
-                spec.pathMaxY = surfaceConfig.vulcanusSafeMaxY
-            end
-        end
+        surfaceConfig.clearMazeStartChunks = math.max(baseConfig.clearMazeStartChunks, baseConfig.mazeBlockSize <= 32 and 1 or 0)
+        surfaceConfig.vulcanusMazeTerritories = true
     end
 
     surfaceConfig.surfaceName = surface.name
