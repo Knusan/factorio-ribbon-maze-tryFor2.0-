@@ -23,16 +23,29 @@
 local function convertToMazeTile(mazeTile)
     mazeTile.map_color={r=0.1, g=0.1, b=0.1}
     
-    mazeTile.collision_mask = {layers= {item = true, water_tile= true, player=true, is_lower_object=true, object=true, is_object=true, floor=true, meltable=true, doodad=true, resource=true, ground_tile=true}}
-        -- "ground-tile",
-        
-        -- "resource-layer",
-        -- "floor-layer",
-        
-        
-        
-        -- "doodad-layer"
-    
+    local layers = {
+        item = true,
+        water_tile = true,
+        player = true,
+        is_lower_object = true,
+        object = true,
+        is_object = true,
+        floor = true,
+        meltable = true,
+        doodad = true,
+        resource = true,
+        ground_tile = true,
+    }
+    local collisionLayers = data.raw["collision-layer"]
+    if collisionLayers then
+        if collisionLayers["rail"] then
+            layers.rail = true
+        end
+        if collisionLayers["rail_support"] then
+            layers.rail_support = true
+        end
+    end
+    mazeTile.collision_mask = {layers = layers}
 
     mazeTile.effect_color = {0.02, 0.02, 0.02}
 

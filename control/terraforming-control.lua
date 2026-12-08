@@ -35,29 +35,29 @@ for tileX = -1,2 do
     end
 end
 
-local function terraformingEdge_(config, surface, tileX, tileY)
+local function terraformingEdge_(config, surface, tileX, tileY, resultTile)
     local tileName = surface.get_tile(tileX, tileY).name
-    return tileName ~= config.waterTile and tileName ~= config.mazeWallTile
+    return tileName ~= resultTile and tileName ~= config.mazeWallTile
 end
 
-local function terraformingEdge(config, surface, tileX, tileY)
+local function terraformingEdge(config, surface, tileX, tileY, resultTile)
 
-    if not (surface.get_tile(tileX, tileY).name == config.waterTile and
-            surface.get_tile(tileX+1, tileY).name == config.waterTile and
-            surface.get_tile(tileX-1, tileY).name == config.waterTile and
-            surface.get_tile(tileX, tileY+1).name == config.waterTile and
-            surface.get_tile(tileX, tileY-1).name == config.waterTile) then
+    if not (surface.get_tile(tileX, tileY).name == resultTile and
+            surface.get_tile(tileX+1, tileY).name == resultTile and
+            surface.get_tile(tileX-1, tileY).name == resultTile and
+            surface.get_tile(tileX, tileY+1).name == resultTile and
+            surface.get_tile(tileX, tileY-1).name == resultTile) then
         return false
     end
 
-    return  terraformingEdge_(config, surface, tileX-2, tileY) or
-            terraformingEdge_(config, surface, tileX+2, tileY) or
-            terraformingEdge_(config, surface, tileX, tileY-2) or
-            terraformingEdge_(config, surface, tileX, tileY+2) or
-            terraformingEdge_(config, surface, tileX-3, tileY) or
-            terraformingEdge_(config, surface, tileX+3, tileY) or
-            terraformingEdge_(config, surface, tileX, tileY-3) or
-            terraformingEdge_(config, surface, tileX, tileY+3)
+    return  terraformingEdge_(config, surface, tileX-2, tileY, resultTile) or
+            terraformingEdge_(config, surface, tileX+2, tileY, resultTile) or
+            terraformingEdge_(config, surface, tileX, tileY-2, resultTile) or
+            terraformingEdge_(config, surface, tileX, tileY+2, resultTile) or
+            terraformingEdge_(config, surface, tileX-3, tileY, resultTile) or
+            terraformingEdge_(config, surface, tileX+3, tileY, resultTile) or
+            terraformingEdge_(config, surface, tileX, tileY-3, resultTile) or
+            terraformingEdge_(config, surface, tileX, tileY+3, resultTile)
 end
 
 function mazeTerraformingResultHandler(event)
@@ -67,6 +67,7 @@ function mazeTerraformingResultHandler(event)
 
     local surface = event.entity.surface
     local config = ribbonMazeSurfaceConfig(surface)
+    local resultTile = config.terraformingTile or config.waterTile
 
     local target = surface.find_entity("maze-terraforming-target", event.entity.position)
 
@@ -79,11 +80,13 @@ function mazeTerraformingResultHandler(event)
             local tileY = position.y + templatePos[2]
 
             if surface.get_tile(tileX, tileY).name == config.mazeWallTile then
-                table.insert(updatedTiles, {name = config.waterTile, position = {tileX, tileY}})
+                table.insert(updatedTiles, {name = resultTile, position = {tileX, tileY}})
             end
         end
 
-        surface.set_tiles(updatedTiles, true, true, true, true)
+        if #updatedTiles > 0 then
+            surface.set_tiles(updatedTiles, true, true, true, true)
+        end
 
         if config.hasWaterFeatures and storage.modSurfaceInfo and storage.modSurfaceInfo[surface.name] then
             local modSurfaceInfo = storage.modSurfaceInfo[surface.name]
@@ -92,7 +95,7 @@ function mazeTerraformingResultHandler(event)
                 local tileX = position.x + templatePos[1]
                 local tileY = position.y + templatePos[2]
 
-                if terraformingEdge(config, surface, tileX, tileY) then
+                if terraformingEdge(config, surface, tileX, tileY, resultTile) then
                     local randMangrove = Cmwc.randFraction(modSurfaceInfo.terraformingMangroveRng)
 
                     if randMangrove <= config.mangroveDensity then

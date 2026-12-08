@@ -52,7 +52,13 @@ local function deadEndEnabled(settingsGlobal, resource, isNauvis)
                 settingsGlobal["ribbon-maze-separate-out-infinite-ores"].value
     end
 
-    if isNauvis and not entityPrototype.autoplace_specification then
+    -- On non-Nauvis planets (Space Age and modded planets), include native planet resources by default
+    -- (do not let Nauvis-specific toggles disable Vulcanus coal, Gleba stone, or Aquilo crude oil)
+    if not isNauvis then
+        return true
+    end
+
+    if not entityPrototype.autoplace_specification then
         return false
     end
 
@@ -78,11 +84,6 @@ local function deadEndEnabled(settingsGlobal, resource, isNauvis)
 
     if resource == "uranium-ore" then
         return settingsGlobal["ribbon-maze-uranium-ore"].value
-    end
-
-    -- On non-Nauvis planets (Space Age and modded planets), include native planet resources by default
-    if not isNauvis then
-        return true
     end
 
     return settingsGlobal["ribbon-maze-mod-resources"].value
@@ -281,8 +282,20 @@ local PREFERRED_LIQUID_TILES = {
     nauvis = "water",
     vulcanus = "lava",
     gleba = "gleba-deep-lake",
-    fulgora = "oil-ocean-deep",
+    fulgora = "oil-ocean-shallow",
     aquilo = "ammoniacal-ocean",
+}
+
+local NON_NAUVIS_ENSURE_DEFAULTS = {
+    ["calcite"] = {fallbackY = 3, maxY = 18},
+    ["coal"] = {fallbackY = 3, maxY = 18},
+    ["sulfuric-acid-geyser"] = {fallbackY = 5, maxY = 20},
+    ["tungsten-ore"] = {fallbackY = 7, maxY = 24},
+    ["scrap"] = {fallbackY = 3, maxY = 16},
+    ["stone"] = {fallbackY = 7, maxY = 20},
+    ["crude-oil"] = {fallbackY = 3, maxY = 14},
+    ["lithium-brine"] = {fallbackY = 5, maxY = 18},
+    ["fluorine-vent"] = {fallbackY = 7, maxY = 22},
 }
 
 local function tileBlocksLayer(tilePrototype, layer)
@@ -313,6 +326,10 @@ function isRibbonMazeSurface(surface)
     return surface.planet ~= nil or surface.name == "nauvis"
 end
 
+local function isGlebaWetlandTile(tileName)
+    return tileName:sub(1, 8) == "wetland-"
+end
+
 local function detectSurfaceTiles(surface, mazeWallTile)
     local surfaceName = surface.name
     local mgs = surface.map_gen_settings
@@ -332,6 +349,7 @@ local function detectSurfaceTiles(surface, mazeWallTile)
             if proto and tileName ~= "out-of-map" and tileName ~= mazeWallTile and
                     not proto.fluid and
                     not tileBlocksLayer(proto, "player") and
+                    not tileBlocksLayer(proto, "water_tile") and
                     not tileBlocksLayer(proto, "object") then
                 fallbackLandTile = tileName
                 break
@@ -341,7 +359,8 @@ local function detectSurfaceTiles(surface, mazeWallTile)
             for _, tileName in ipairs(surfaceTileNames) do
                 local proto = prototypes.tile[tileName]
                 if proto and tileName ~= "out-of-map" and tileName ~= mazeWallTile and
-                        not tileBlocksLayer(proto, "player") then
+                        not tileBlocksLayer(proto, "player") and
+                        not tileBlocksLayer(proto, "water_tile") then
                     fallbackLandTile = tileName
                     break
                 end
@@ -350,13 +369,14 @@ local function detectSurfaceTiles(surface, mazeWallTile)
         fallbackLandTile = fallbackLandTile or (prototypes.tile["red-desert-0"] and "red-desert-0") or "grass-1"
     end
 
-    -- Pick impassable liquid tile native to this planet (for row 0, water_ dead ends, and terraforming)
+    -- Pick native liquid tile for row 0, water_ dead ends, and maze wall terraforming
     local waterTile = PREFERRED_LIQUID_TILES[surfaceName]
     if not (waterTile and prototypes.tile[waterTile] and (surfaceName == "nauvis" or surfaceTileSet[waterTile])) then
         waterTile = nil
         for _, tileName in ipairs(surfaceTileNames) do
             local proto = prototypes.tile[tileName]
-            if proto and tileName ~= mazeWallTile and proto.fluid and tileBlocksLayer(proto, "player") then
+            if proto and tileName ~= mazeWallTile and proto.fluid and
+                    (tileBlocksLayer(proto, "player") or tileBlocksLayer(proto, "water_tile")) then
                 waterTile = tileName
                 break
             end
@@ -370,10 +390,18 @@ local function detectSurfaceTiles(surface, mazeWallTile)
                 end
             end
         end
-        waterTile = waterTile or "water"
     end
 
-    -- Replace impassable tiles inside corridors with walkable native ground so corridors are never blocked
+    local hasLiquidTile = waterTile ~= nil
+    if not waterTile then
+        waterTile = fallbackLandTile
+    end
+    local terraformingTile = waterTile
+
+    -- Aquilo keeps its ammoniacal ocean in corridors so ice-platform building and ammonia pumping stay intact
+    local preserveCorridorOcean = (surfaceName == "aquilo")
+
+    -- Replace impassable or unbuildable liquid tiles inside corridors with walkable native ground
     local waterTileReplacement = {}
     if surfaceName == "nauvis" then
         waterTileReplacement["water"] = "red-desert-0"
@@ -381,20 +409,33 @@ local function detectSurfaceTiles(surface, mazeWallTile)
         waterTileReplacement["deepwater"] = "red-desert-2"
         waterTileReplacement["deepwater-green"] = "red-desert-3"
     end
-    for _, tileName in ipairs(surfaceTileNames) do
-        local proto = prototypes.tile[tileName]
-        if proto and tileName ~= "out-of-map" and tileName ~= mazeWallTile and
-                not waterTileReplacement[tileName] and tileBlocksLayer(proto, "player") then
-            waterTileReplacement[tileName] = fallbackLandTile
+    if not preserveCorridorOcean then
+        for _, tileName in ipairs(surfaceTileNames) do
+            local proto = prototypes.tile[tileName]
+            local keepGlebaWetland = (surfaceName == "gleba" and isGlebaWetlandTile(tileName))
+            if proto and tileName ~= "out-of-map" and tileName ~= mazeWallTile and
+                    not keepGlebaWetland and
+                    not waterTileReplacement[tileName] and
+                    (tileBlocksLayer(proto, "player") or tileBlocksLayer(proto, "water_tile")) then
+                waterTileReplacement[tileName] = fallbackLandTile
+            end
+        end
+        local waterTileProto = prototypes.tile[waterTile]
+        if hasLiquidTile and waterTileProto and
+                (tileBlocksLayer(waterTileProto, "player") or tileBlocksLayer(waterTileProto, "water_tile")) and
+                not waterTileReplacement[waterTile] then
+            waterTileReplacement[waterTile] = fallbackLandTile
         end
     end
-    local waterTileProto = prototypes.tile[waterTile]
-    if waterTileProto and tileBlocksLayer(waterTileProto, "player") and not waterTileReplacement[waterTile] then
-        waterTileReplacement[waterTile] = fallbackLandTile
-    end
 
-    local hasWaterFeatures = waterTileProto ~= nil and waterTileProto.fluid == "water"
-    return waterTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures
+    -- Nauvis-only mangroves and fish (avoid spawning Nauvis flora/fish on Gleba or modded water planets)
+    local waterTileProto = prototypes.tile[waterTile]
+    local hasWaterFeatures = (surfaceName == "nauvis") and (waterTileProto ~= nil and waterTileProto.fluid == "water")
+    local clearCorridorCliffs = (surfaceName ~= "nauvis") and
+            mgs ~= nil and mgs.cliff_settings ~= nil and
+            mgs.cliff_settings.name ~= nil and mgs.cliff_settings.name ~= ""
+
+    return waterTile, terraformingTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures, hasLiquidTile, preserveCorridorOcean, clearCorridorCliffs
 end
 
 local function collectSurfaceResourceNames(surface, settingsGlobal)
@@ -490,7 +531,7 @@ function createSurfaceMazeConfig(baseConfig, surface)
         candidateSet[name] = true
     end
 
-    local waterTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures = detectSurfaceTiles(surface, baseConfig.mazeWallTile)
+    local waterTile, terraformingTile, fallbackLandTile, waterTileReplacement, hasWaterFeatures, hasLiquidTile, preserveCorridorOcean, clearCorridorCliffs = detectSurfaceTiles(surface, baseConfig.mazeWallTile)
 
     local resourceMatrix = {
         [2] = {},
@@ -510,6 +551,7 @@ function createSurfaceMazeConfig(baseConfig, surface)
     local enabledResourceList = {}
     local mixedResources = {}
     local forcedMixedResources = {}
+    local specialDeadEnds = {}
 
     local infiniteOres
     if not settingsGlobal["ribbon-maze-separate-out-infinite-ores"].value then
@@ -544,8 +586,11 @@ function createSurfaceMazeConfig(baseConfig, surface)
         end
     end
 
+    -- Mixed patches only make sense on Nauvis or planets with 2+ basic solid ores (e.g. Vulcanus coal + calcite)
+    local allowMixed = (isNauvis and #mixedResources > 0) or (#forcedMixedResources >= 2)
+
     -- Preserve Nauvis first-corridor guarantees when those resources exist on this surface
-    if mixedOresPreferred and #mixedResources > 0 then
+    if mixedOresPreferred and allowMixed then
         table.insert(resourceMatrix[2], "mixed_")
         table.insert(resourceMatrix[4], "mixed_")
         table.insert(resourceMatrix[6], "mixed_")
@@ -569,7 +614,7 @@ function createSurfaceMazeConfig(baseConfig, surface)
         table.insert(resourceMatrix[10], "uranium-ore")
     end
 
-    if settingsGlobal["ribbon-maze-water-resource"].value then
+    if settingsGlobal["ribbon-maze-water-resource"].value and hasLiquidTile then
         table.insert(resourceMatrix[8], "water_")
         table.insert(resourceMatrix[10], "water_")
     end
@@ -585,10 +630,32 @@ function createSurfaceMazeConfig(baseConfig, surface)
             if not resourceMatrix[depth] then
                 resourceMatrix[depth] = {}
             end
-            if mixedOresPreferred and mixedOreStrength > 0 then
+            if mixedOresPreferred and allowMixed and mixedOreStrength > 0 then
                 table.insert(resourceMatrix[depth], "mixed_")
             else
                 table.insert(resourceMatrix[depth], name)
+            end
+        end
+    end
+
+    -- Gleba progression depends on fertile Yumako/Jellynut soils and stromatolites, not just stone
+    if surface.name == "gleba" then
+        if prototypes.tile["natural-yumako-soil"] and prototypes.entity["yumako-tree"] then
+            specialDeadEnds["gleba_yumako_"] = true
+            for _, depth in ipairs({2, 4, 6}) do
+                table.insert(resourceMatrix[depth], "gleba_yumako_")
+            end
+        end
+        if prototypes.tile["natural-jellynut-soil"] and prototypes.entity["jellystem"] then
+            specialDeadEnds["gleba_jellynut_"] = true
+            for _, depth in ipairs({2, 4, 6}) do
+                table.insert(resourceMatrix[depth], "gleba_jellynut_")
+            end
+        end
+        if prototypes.entity["iron-stromatolite"] and prototypes.entity["copper-stromatolite"] then
+            specialDeadEnds["gleba_stromatolites_"] = true
+            for _, depth in ipairs({2, 4}) do
+                table.insert(resourceMatrix[depth], "gleba_stromatolites_")
             end
         end
     end
@@ -613,31 +680,48 @@ function createSurfaceMazeConfig(baseConfig, surface)
     end
 
     local ensureResources = {}
-    if enabledOnSurface("crude-oil") then
-        ensureResources["crude-oil"] = {
-            fallbackY = 9,
-            maxY = 32,
-            reveal = settingsGlobal["ribbon-maze-chart-nearby-crude-oil"].value,
-        }
-    end
-    if enabledOnSurface("uranium-ore") then
-        ensureResources["uranium-ore"] = {
-            fallbackY = 17,
-            maxY = 32,
-            reveal = settingsGlobal["ribbon-maze-chart-nearby-uranium-ore"].value,
-        }
-    end
-    if not isNauvis then
+    if isNauvis then
+        if enabledOnSurface("crude-oil") then
+            ensureResources["crude-oil"] = {
+                fallbackY = 9,
+                maxY = 32,
+                reveal = settingsGlobal["ribbon-maze-chart-nearby-crude-oil"].value,
+            }
+        end
+        if enabledOnSurface("uranium-ore") then
+            ensureResources["uranium-ore"] = {
+                fallbackY = 17,
+                maxY = 32,
+                reveal = settingsGlobal["ribbon-maze-chart-nearby-uranium-ore"].value,
+            }
+        end
+    else
         for _, name in ipairs(enabledResourceList) do
-            if not ensureResources[name] then
+            local preset = NON_NAUVIS_ENSURE_DEFAULTS[name]
+            if preset then
+                ensureResources[name] = {
+                    fallbackY = preset.fallbackY,
+                    maxY = preset.maxY,
+                    reveal = false,
+                }
+            else
                 local proto = prototypes.entity[name]
                 local isBasicSolid = proto and proto.resource_category == "basic-solid" and not (proto.mineable_properties and proto.mineable_properties.required_fluid)
                 ensureResources[name] = {
                     fallbackY = isBasicSolid and 5 or 9,
-                    maxY = 32,
+                    maxY = 28,
                     reveal = false,
                 }
             end
+        end
+        if specialDeadEnds["gleba_yumako_"] then
+            ensureResources["gleba_yumako_"] = {fallbackY = 3, maxY = 18, reveal = false}
+        end
+        if specialDeadEnds["gleba_jellynut_"] then
+            ensureResources["gleba_jellynut_"] = {fallbackY = 5, maxY = 18, reveal = false}
+        end
+        if specialDeadEnds["gleba_stromatolites_"] then
+            ensureResources["gleba_stromatolites_"] = {fallbackY = 3, maxY = 14, reveal = false}
         end
     end
 
@@ -656,9 +740,15 @@ function createSurfaceMazeConfig(baseConfig, surface)
 
     surfaceConfig.surfaceName = surface.name
     surfaceConfig.waterTile = waterTile
+    surfaceConfig.terraformingTile = terraformingTile
     surfaceConfig.fallbackLandTile = fallbackLandTile
     surfaceConfig.waterTileReplacement = waterTileReplacement
     surfaceConfig.hasWaterFeatures = hasWaterFeatures
+    surfaceConfig.hasLiquidTile = hasLiquidTile
+    surfaceConfig.preserveCorridorOcean = preserveCorridorOcean
+    surfaceConfig.clearCorridorCliffs = clearCorridorCliffs
+    surfaceConfig.allowMixed = allowMixed
+    surfaceConfig.specialDeadEnds = specialDeadEnds
     surfaceConfig.ensureResources = ensureResources
     surfaceConfig.resources = resources
     surfaceConfig.resourceAlignments = resourceAlignments

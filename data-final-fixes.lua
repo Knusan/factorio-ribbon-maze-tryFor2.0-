@@ -30,3 +30,15 @@ for _,damageType in pairs(data.raw["damage-type"]) do
         percent = 100
     })
 end
+
+-- Prevent Foundation (and any similar cover tile) from overwriting maze chasm walls without terraforming artillery
+for _, item in pairs(data.raw.item) do
+    local placeAsTile = item.place_as_tile
+    if placeAsTile and placeAsTile.tile_condition then
+        for i = #placeAsTile.tile_condition, 1, -1 do
+            if placeAsTile.tile_condition[i] == "water-green" then
+                table.remove(placeAsTile.tile_condition, i)
+            end
+        end
+    end
+end

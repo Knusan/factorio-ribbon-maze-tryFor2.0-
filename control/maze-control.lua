@@ -104,7 +104,7 @@ local function calculateResource(config, surface, modSurfaceInfo, x, y)
     end
 
     local isMazeStart = modSurfaceInfo.mazeStartCoordinates.x == x and modSurfaceInfo.mazeStartCoordinates.y == y
-    local hasMixed = config.mixedResources and #config.mixedResources > 0
+    local hasMixed = config.allowMixed and config.mixedResources and #config.mixedResources > 0
 
     local choice
 
@@ -132,7 +132,7 @@ local function calculateResource(config, surface, modSurfaceInfo, x, y)
 
     local resource = {}
 
-    if config.resources[choice] or choice == "mixed_" or choice == "water_" then
+    if config.resources[choice] or (config.specialDeadEnds and config.specialDeadEnds[choice]) or choice == "mixed_" or choice == "water_" then
         resource.resourceName = choice
         resource.minRand = 1.0 - (1.0 / (1+deadEnd.corridorLength/2))
         resource.rng = Cmwc.deriveNew(modSurfaceInfo.resourceGridRng)
@@ -306,6 +306,104 @@ local function generateFish(config, surface, chunkPosition, rng)
     end
 end
 
+local MAX_RESOURCE_AMOUNT = 4000000000
+
+local function isTileUnbuildable(tileName)
+    local proto = prototypes.tile[tileName]
+    if not proto then
+        return true
+    end
+    local layers = proto.collision_mask and proto.collision_mask.layers
+    return layers ~= nil and (layers["player"] == true or layers["water_tile"] == true)
+end
+
+local function scaleResourceAmount(proto, baseAmount, minimumAmount)
+    local amount
+    if proto and (proto.infinite_resource or proto.resource_category == "basic-fluid") then
+        local normalAmount = proto.normal_resource_amount or minimumAmount
+        amount = (normalAmount * 0.5) + baseAmount * (normalAmount / 1000)
+        if amount < minimumAmount then
+            amount = minimumAmount
+        end
+    else
+        amount = baseAmount
+        if amount < minimumAmount then
+            amount = minimumAmount + amount
+        end
+    end
+    return math.min(math.floor(amount), MAX_RESOURCE_AMOUNT)
+end
+
+local function ensureSolidPatch(config, surface, chunkPosition, margin)
+    local updatedTiles = {}
+    for tileX = chunkPosition.x + margin, chunkPosition.x + 31 - margin do
+        for tileY = chunkPosition.y + margin, chunkPosition.y + 31 - margin do
+            local tile = surface.get_tile(tileX, tileY)
+            if isTileUnbuildable(tile.name) then
+                table.insert(updatedTiles, {name = config.fallbackLandTile, position = {tileX, tileY}})
+            end
+        end
+    end
+    if #updatedTiles > 0 then
+        surface.set_tiles(updatedTiles, true, true, true, false)
+    end
+end
+
+local function generateGlebaGrove(surface, chunkPosition, rng, soilTile, wetlandTile, plantName)
+    local updatedTiles = {}
+    local hasWetland = wetlandTile and prototypes.tile[wetlandTile] ~= nil
+    for tileX = chunkPosition.x + 3, chunkPosition.x + 28 do
+        for tileY = chunkPosition.y + 3, chunkPosition.y + 28 do
+            local inInner = tileX >= chunkPosition.x + 5 and tileX <= chunkPosition.x + 26 and
+                    tileY >= chunkPosition.y + 5 and tileY <= chunkPosition.y + 26
+            if inInner then
+                table.insert(updatedTiles, {name = soilTile, position = {tileX, tileY}})
+            elseif hasWetland then
+                table.insert(updatedTiles, {name = wetlandTile, position = {tileX, tileY}})
+            end
+        end
+    end
+    if #updatedTiles > 0 then
+        surface.set_tiles(updatedTiles, true, true, true, false)
+    end
+
+    local clearArea = {{chunkPosition.x + 4, chunkPosition.y + 4}, {chunkPosition.x + 27, chunkPosition.y + 27}}
+    for _, entity in pairs(surface.find_entities_filtered{area = clearArea, type = {"tree", "plant", "cliff"}}) do
+        if entity.valid then
+            entity.destroy()
+        end
+    end
+
+    for gx = chunkPosition.x + 7, chunkPosition.x + 24, 5 do
+        for gy = chunkPosition.y + 7, chunkPosition.y + 24, 5 do
+            local pos = {
+                x = gx + Cmwc.randRange(rng, -1, 1),
+                y = gy + Cmwc.randRange(rng, -1, 1),
+            }
+            if surface.can_place_entity{name = plantName, position = pos} then
+                surface.create_entity{name = plantName, position = pos, force = "neutral"}
+            end
+        end
+    end
+end
+
+local function generateGlebaStromatolites(config, surface, chunkPosition, rng)
+    ensureSolidPatch(config, surface, chunkPosition, 4)
+
+    local names = {"iron-stromatolite", "copper-stromatolite"}
+    for i = 1, 12 do
+        local entityName = names[((i - 1) % 2) + 1]
+        local candidate = {
+            x = chunkPosition.x + Cmwc.randRange(rng, 5, 26),
+            y = chunkPosition.y + Cmwc.randRange(rng, 5, 26),
+        }
+        local pos = surface.find_non_colliding_position(entityName, candidate, 4, 0.5)
+        if pos then
+            surface.create_entity{name = entityName, position = pos, force = "neutral"}
+        end
+    end
+end
+
 function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosition, mazePosition)
 
     local resource = resourceAt(config, surface, modSurfaceInfo, mazePosition)
@@ -314,6 +412,17 @@ function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosit
 
         local resourceName = resource.resourceName
 
+        if resourceName == "gleba_yumako_" then
+            generateGlebaGrove(surface, chunkPosition, resource.rng, "natural-yumako-soil", "wetland-yumako", "yumako-tree")
+            return
+        elseif resourceName == "gleba_jellynut_" then
+            generateGlebaGrove(surface, chunkPosition, resource.rng, "natural-jellynut-soil", "wetland-jellynut", "jellystem")
+            return
+        elseif resourceName == "gleba_stromatolites_" then
+            generateGlebaStromatolites(config, surface, chunkPosition, resource.rng)
+            return
+        end
+
         local chunkRandomAdjustment = Cmwc.randFractionRange(resource.rng, resource.minRand, 1.0)
 
         local mixedBag
@@ -321,6 +430,7 @@ function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosit
 
         local alignment
         local minimumAmount
+        local resourcePrototype
 
         local infiniteReplacement
         local infiniteMinimumAmount
@@ -346,9 +456,14 @@ function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosit
         elseif resourceName == "water_" then
             -- do nothing
         else
-            local collisionBox = prototypes.entity[resourceName].collision_box
+            resourcePrototype = prototypes.entity[resourceName]
             alignment = config.resourceAlignments[resourceName]
-            minimumAmount = prototypes.entity[resourceName].minimum_resource_amount or 100
+            minimumAmount = (resourcePrototype and resourcePrototype.minimum_resource_amount) or 100
+
+            -- On ocean planets like Aquilo, give each resource dead end a solid island while keeping ocean at the rim
+            if config.preserveCorridorOcean then
+                ensureSolidPatch(config, surface, chunkPosition, 2)
+            end
 
             if config.infiniteOres then
                 infiniteReplacement = config.infiniteOres[resourceName]
@@ -426,16 +541,14 @@ function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosit
                         end
 
                         if randomOre then
+                            local oreProto = prototypes.entity[randomOre]
+                            local oreMin = (oreProto and oreProto.minimum_resource_amount) or 100
                             for randomOreX=tileX,tileX+patchworkSize-1 do
                                 for randomOreY=tileY,tileY+patchworkSize-1 do
 
                                     local tileRandomAdjustment = Cmwc.randFractionRange(resource.rng, resource.minRand, 1.0)
-                                    local amount = chunkRandomAdjustment * tileRandomAdjustment * resource.resourceAmount
-                                    amount = amount * config.mixedResourcesMultiplier
-                                    minimumAmount = prototypes.entity[randomOre].minimum_resource_amount or 100
-                                    if amount < minimumAmount then
-                                        amount = amount + minimumAmount
-                                    end
+                                    local baseAmount = chunkRandomAdjustment * tileRandomAdjustment * resource.resourceAmount * config.mixedResourcesMultiplier
+                                    local amount = scaleResourceAmount(oreProto, baseAmount, oreMin)
                                     if amount >= 1 then
                                         surface.create_entity{
                                             name=randomOre,
@@ -455,8 +568,9 @@ function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosit
                     local tileYOffset = tileY-(chunkPosition.y+1)
                     local tileXOffset = tileX-(chunkPosition.x+1)
 
-                    local amount = chunkRandomAdjustment * tileRandomAdjustment * resource.resourceAmount
+                    local baseAmount = chunkRandomAdjustment * tileRandomAdjustment * resource.resourceAmount
                     local thisTileResource = resourceName
+                    local amount
 
                     if infiniteReplacement and
                             tileYOffset >= infiniteReplacementAreaMin and
@@ -464,13 +578,9 @@ function ribbonMazeGenerateResources(config, modSurfaceInfo, surface, chunkPosit
                             tileXOffset >= infiniteReplacementAreaMin and
                             tileXOffset <= infiniteReplacementAreaMax then
                         thisTileResource = infiniteReplacement
-                        if amount < infiniteMinimumAmount then
-                            amount = infiniteMinimumAmount + amount
-                        end
+                        amount = scaleResourceAmount(prototypes.entity[infiniteReplacement], baseAmount, infiniteMinimumAmount)
                     else
-                        if amount < minimumAmount then
-                            amount = minimumAmount + amount
-                        end
+                        amount = scaleResourceAmount(resourcePrototype, baseAmount, minimumAmount)
                     end
 
                     if amount >= 1 and ((not alignment) or (alignment.xPositions[tileXOffset] and alignment.yPositions[tileYOffset])) then
@@ -662,14 +772,23 @@ function ribbonMazeChunkGeneratedEventHandler(event)
     end
 
     local updatedTiles = {}
+    local minX = chunkTilePosition.x
+    local maxX = chunkTilePosition.x + 31
+    local minY = chunkTilePosition.y
+    local maxY = chunkTilePosition.y + 31
+    local overlapsLandingZone = maxX >= -12 and minX <= 12 and maxY >= -12 and minY <= 12
 
-    for tileX = chunkTilePosition.x, chunkTilePosition.x+31 do
-        for tileY = chunkTilePosition.y, chunkTilePosition.y+31 do
+    for tileX = minX, maxX do
+        for tileY = minY, maxY do
             local tile = surface.get_tile(tileX, tileY)
             local replacement = config.waterTileReplacement[tile.name]
+            local inLandingZone = overlapsLandingZone and tileX >= -12 and tileX <= 12 and tileY >= -12 and tileY <= 12
             if replacement then
                 table.insert(updatedTiles, {name = replacement, position = {tileX, tileY}})
             elseif tile.name == 'out-of-map' then
+                table.insert(updatedTiles, {name = config.fallbackLandTile, position = {tileX, tileY}})
+            elseif (inLandingZone or (config.preserveCorridorOcean and inClearMazeArea)) and isTileUnbuildable(tile.name) then
+                -- Guarantee solid buildable ground around the Space Age cargo pod landing pad (and Aquilo start area)
                 table.insert(updatedTiles, {name = config.fallbackLandTile, position = {tileX, tileY}})
             end
         end
@@ -677,6 +796,31 @@ function ribbonMazeChunkGeneratedEventHandler(event)
 
     if #updatedTiles > 0 then
         surface.set_tiles(updatedTiles, true, true, true, false)
+    end
+
+    if config.clearCorridorCliffs then
+        for _, cliff in pairs(surface.find_entities_filtered{type = "cliff", area = chunkArea}) do
+            if cliff.valid then
+                cliff.destroy()
+            end
+        end
+    elseif overlapsLandingZone then
+        for _, cliff in pairs(surface.find_entities_filtered{type = "cliff", area = {{-12, -12}, {12, 12}}}) do
+            if cliff.valid then
+                cliff.destroy()
+            end
+        end
+    end
+
+    -- Guarantee a starter lightning attractor near {0, 0} on Fulgora so players aren't killed immediately on landing
+    if surface.name == "fulgora" and minX <= 0 and maxX >= 0 and minY <= 0 and maxY >= 0 and
+            prototypes.entity["fulgoran-ruin-attractor"] then
+        if surface.count_entities_filtered{name = "fulgoran-ruin-attractor", position = {0, 0}, radius = 24} == 0 then
+            local pos = surface.find_non_colliding_position("fulgoran-ruin-attractor", {6, 0}, 12, 1)
+            if pos then
+                surface.create_entity{name = "fulgoran-ruin-attractor", position = pos, force = "neutral"}
+            end
+        end
     end
 
     if inClearMazeArea then
