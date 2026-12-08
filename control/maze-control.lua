@@ -130,6 +130,19 @@ local function calculateResource(config, surface, modSurfaceInfo, x, y)
         return
     end
 
+    -- Keep tungsten out of Vulcanus's safe zone so it always requires defeating the first demolisher
+    if config.vulcanusSafeMaxY and y <= config.vulcanusSafeMaxY and choice == "tungsten-ore" then
+        local safeChoices = {}
+        for _, name in ipairs({"calcite", "coal", "sulfuric-acid-geyser"}) do
+            if config.resources[name] then
+                table.insert(safeChoices, name)
+            end
+        end
+        if #safeChoices > 0 then
+            choice = safeChoices[Cmwc.randRange(modSurfaceInfo.resourceGridRng, 1, #safeChoices)]
+        end
+    end
+
     local resource = {}
 
     if config.resources[choice] or (config.specialDeadEnds and config.specialDeadEnds[choice]) or choice == "mixed_" or choice == "water_" then
@@ -177,8 +190,65 @@ local function isClaimedFirstResource(modSurfaceInfo, x, y)
     return false
 end
 
-local function ensureResource(config, surface, modSurfaceInfo, chunksX, chunksY, fallbackY, desiredResource)
-    for findY = 1, chunksY, 2 do
+local function findReachableDeadEnds(config, surface, modSurfaceInfo, minY, maxY)
+    local maze = modSurfaceInfo.maze
+    local start = modSurfaceInfo.mazeStartCoordinates
+    local visited = {}
+    local queue = {{x = start.x, y = start.y}}
+    visited[start.y .. "," .. start.x] = true
+    local deadEnds = {}
+    local head = 1
+
+    while head <= #queue do
+        local curr = queue[head]
+        head = head + 1
+
+        if curr.y >= minY and curr.y <= maxY and curr.x % 2 == 1 and curr.y % 2 == 1 then
+            local resource = resourceAt(config, surface, modSurfaceInfo, curr)
+            if resource and resource.resourceName then
+                table.insert(deadEnds, {x = curr.x, y = curr.y, resource = resource})
+            end
+        end
+
+        for _, d in ipairs({{0, 1}, {0, -1}, {1, 0}, {-1, 0}}) do
+            local nx = curr.x + d[1]
+            local ny = curr.y + d[2]
+            if nx >= 1 and nx <= maze.numColumns and ny >= 1 and ny <= maxY then
+                local key = ny .. "," .. nx
+                if not visited[key] and (isInClearMazeArea(config, modSurfaceInfo, nx, ny) or not Maze.wallTileAt(maze, nx, ny)) then
+                    visited[key] = true
+                    table.insert(queue, {x = nx, y = ny})
+                end
+            end
+        end
+    end
+
+    return deadEnds
+end
+
+local function ensureResource(config, surface, modSurfaceInfo, chunksX, chunksY, fallbackY, desiredResource, minY, pathMaxY)
+    if pathMaxY then
+        local deadEnds = findReachableDeadEnds(config, surface, modSurfaceInfo, minY or 1, math.min(chunksY, pathMaxY))
+        for _, entry in ipairs(deadEnds) do
+            if entry.resource.resourceName == desiredResource and not isClaimedFirstResource(modSurfaceInfo, entry.x, entry.y) then
+                modSurfaceInfo.firstResource[desiredResource] = {x = entry.x, y = entry.y}
+                return
+            end
+        end
+        for _, entry in ipairs(deadEnds) do
+            if not isClaimedFirstResource(modSurfaceInfo, entry.x, entry.y) then
+                modSurfaceInfo.firstResource[desiredResource] = {x = entry.x, y = entry.y}
+                entry.resource.resourceName = desiredResource
+                return
+            end
+        end
+    end
+
+    local startY = minY or 1
+    if startY % 2 == 0 then
+        startY = startY + 1
+    end
+    for findY = startY, chunksY, 2 do
         for findX = 1, chunksX, 2 do
             local resource = resourceAt(config, surface, modSurfaceInfo, {x=findX, y=findY})
             if resource and resource.resourceName == desiredResource then
@@ -189,7 +259,11 @@ local function ensureResource(config, surface, modSurfaceInfo, chunksX, chunksY,
     end
 
     -- Couldn't find resource near enough, so replace an unclaimed resource from fallbackY onwards
-    for findY = fallbackY, chunksY, 2 do
+    local startFallbackY = math.max(fallbackY, startY)
+    if startFallbackY % 2 == 0 then
+        startFallbackY = startFallbackY + 1
+    end
+    for findY = startFallbackY, chunksY, 2 do
         for findX = 1, chunksX, 2 do
             if not isClaimedFirstResource(modSurfaceInfo, findX, findY) then
                 local resource = resourceAt(config, surface, modSurfaceInfo, {x=findX, y=findY})
@@ -289,7 +363,7 @@ local function initModSurfaceInfo(config, surface, modSurfaceInfo)
     table.sort(ensuredNames)
     for _, k in ipairs(ensuredNames) do
         local v = config.ensureResources[k]
-        ensureResource(config, surface, modSurfaceInfo, chunks, v.maxY, v.fallbackY, k)
+        ensureResource(config, surface, modSurfaceInfo, chunks, v.maxY, v.fallbackY, k, v.minY, v.pathMaxY)
     end
 
     modSurfaceInfo.initComplete = true
